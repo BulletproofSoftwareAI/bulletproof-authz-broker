@@ -9,6 +9,11 @@ RUN python -m venv /opt/aab \
  && /opt/aab/bin/pip install --require-hashes --only-binary=:all: -r /tmp/requirements.txt
 
 FROM ${BASE}
+# Pick up any Debian security fixes published since the base image was built.
+# Base-OS HIGHs with no upstream fix are listed in docs/SECURITY-ACCEPTED-RISK.md.
+RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
+ && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --home-dir /var/lib/aab --create-home --shell /usr/sbin/nologin aab
 COPY --from=deps /opt/aab /opt/aab
 COPY src /app/src

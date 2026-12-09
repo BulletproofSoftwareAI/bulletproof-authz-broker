@@ -8,4 +8,6 @@ uvicorn[standard]>=0.30,<1.0
 pydantic>=2.7,<3.0
 httpx>=0.27,<1.0
 pyyaml>=6.0,<7.0
-cryptography>=43.0,<47.0
+# Floor 50.0.2: HIGH CVE-2026-69247 (fixed in 50.0.0), CVE-2026-69249 (49.0.0),
+# GHSA-537c-gmf6-5ccf (48.0.1).
+cryptography>=50.0.2,<51.0
