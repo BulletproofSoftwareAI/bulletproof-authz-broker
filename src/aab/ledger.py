@@ -1,0 +1,335 @@
+"""Signed, hash-chained, append-only ledger (PRD §5.5, App. A.3, F0.5).
+
+One record per decision, plus control records (freeze, unfreeze, approvals,
+policy activation, mode changes, outages) and observation records (what a PEP
+saw: a web read's ingest verdict, a credential redemption — never a secret).
+
+Each record carries ``seq`` and ``prev_hash`` (``sha256:`` of the canonical
+bytes of the previous full record, signature included) and is signed with the
+node's Ed25519 key over its canonical form without ``signature``. Deleting,
+reordering, inserting or editing any record breaks the chain at that point,
+and :meth:`Ledger.verify` names the first broken ``seq``. SQLite triggers
+refuse UPDATE and DELETE on the record table as a second line of defence; the
+chain is what makes tampering *detectable* even by someone who bypasses them.
+
+The verifier needs only the records and the public key: ``aab verify-ledger``
+or :func:`verify_records` over an export.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Optional
+
+from cryptography.hazmat.primitives.asymmetric import ed25519
+
+from .canonical import canonical_bytes, sha256_tagged, without
+from .crypto import SigningKey, verify
+from .ids import decision_id as new_decision_id
+from .ids import new_id
+
+GENESIS_HASH = "sha256:" + "0" * 64
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS records (
+    seq INTEGER PRIMARY KEY,
+    record_id TEXT NOT NULL UNIQUE,
+    ts TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    agent_class TEXT,
+    agent_instance TEXT,
+    decision TEXT,
+    body TEXT NOT NULL,
+    hash TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS records_instance ON records(agent_instance, seq);
+CREATE INDEX IF NOT EXISTS records_class ON records(agent_class, seq);
+CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records
+    BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
+    BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
+CREATE TABLE IF NOT EXISTS spend (
+    record_id TEXT NOT NULL,
+    subject_class TEXT NOT NULL,
+    currency TEXT NOT NULL,
+    day TEXT NOT NULL,
+    month TEXT NOT NULL,
+    amount TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spend_subject ON spend(subject_class, currency);
+CREATE TRIGGER IF NOT EXISTS spend_no_update BEFORE UPDATE ON spend
+    BEGIN SELECT RAISE(ABORT, 'spend is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS spend_no_delete BEFORE DELETE ON spend
+    BEGIN SELECT RAISE(ABORT, 'spend is append-only'); END;
+CREATE TABLE IF NOT EXISTS escalations (
+    escalation_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    record_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    status TEXT NOT NULL,
+    decided_by TEXT,
+    decided_at TEXT,
+    used_by TEXT
+);
+CREATE TABLE IF NOT EXISTS nonces (
+    scope TEXT NOT NULL,
+    nonce TEXT NOT NULL,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (scope, nonce)
+);
+"""
+
+
+def now_iso() -> str:
+    t = datetime.now(timezone.utc)
+    return t.strftime("%Y-%m-%dT%H:%M:%S.") + f"{t.microsecond // 1000:03d}Z"
+
+
+def record_hash(record: dict) -> str:
+    return sha256_tagged(canonical_bytes(record))
+
+
+class LedgerError(RuntimeError):
+    pass
+
+
+class Ledger:
+    """Thread-safe; one writer at a time (the chain is a total order)."""
+
+    def __init__(self, path: str | Path, key: SigningKey, synchronous: str = "FULL"):
+        self.path = str(path)
+        self.key = key
+        self._lock = threading.RLock()
+        if synchronous not in ("FULL", "NORMAL", "EXTRA"):
+            raise LedgerError("synchronous must be FULL, NORMAL or EXTRA")
+        self._db = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None)
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.execute(f"PRAGMA synchronous={synchronous}")
+        self._db.executescript(_SCHEMA)
+        signer = self._meta("signer_kid")
+        if signer is None:
+            self._set_meta("signer_kid", key.kid)
+            self._set_meta("signer_public", key.public_b64u)
+        elif signer != key.kid:
+            # A ledger is verified against ONE key. Rotating it means starting
+            # a new ledger (and recording the rotation in the old one).
+            raise LedgerError(
+                f"ledger at {self.path} was signed by key {signer}; the configured key is {key.kid}"
+            )
+        row = self._db.execute("SELECT seq, hash FROM records ORDER BY seq DESC LIMIT 1").fetchone()
+        self._seq, self._head = (row[0], row[1]) if row else (0, GENESIS_HASH)
+        self._listeners: list[Any] = []
+
+    # --- meta -------------------------------------------------------------
+
+    def _meta(self, key: str) -> Optional[str]:
+        row = self._db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return row[0] if row else None
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self._db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
+
+    @property
+    def head(self) -> tuple[int, str]:
+        return self._seq, self._head
+
+    # --- writing ----------------------------------------------------------
+
+    def append(self, kind: str, body: dict, spend: Iterable[tuple[str, str, str, str, Decimal]] = ()) -> dict:
+        """Append one record; returns the full signed record.
+
+        ``body`` must not set ``seq``/``prev_hash``/``signature``/``signer``.
+        ``spend`` rows ``(subject_class, currency, day, month, amount)`` are
+        written in the same transaction, so a budget can never be consumed
+        without its record (or the reverse).
+        """
+        if kind not in ("decision", "control", "observation"):
+            raise LedgerError("unknown record kind")
+        for reserved in ("seq", "prev_hash", "signature", "signer", "kind"):
+            if reserved in body:
+                raise LedgerError(f"record body may not set {reserved}")
+        with self._lock:
+            record = dict(body)
+            record.setdefault("decision_id", new_decision_id() if kind == "decision" else new_id(kind[:3]))
+            record.setdefault("ts", now_iso())
+            record["kind"] = kind
+            record["seq"] = self._seq + 1
+            record["prev_hash"] = self._head
+            record["signer"] = self.key.kid
+            record["signature"] = self.key.sign(without(record, "signature"))
+            h = record_hash(record)
+            principal = record.get("principal") or {}
+            try:
+                self._db.execute("BEGIN IMMEDIATE")
+                self._db.execute(
+                    "INSERT INTO records(seq, record_id, ts, kind, agent_class, agent_instance, decision, body, hash)"
+                    " VALUES (?,?,?,?,?,?,?,?,?)",
+                    (
+                        record["seq"],
+                        record["decision_id"],
+                        record["ts"],
+                        kind,
+                        principal.get("agent_class"),
+                        principal.get("agent_instance"),
+                        record.get("decision"),
+                        canonical_bytes(record).decode("utf-8"),
+                        h,
+                    ),
+                )
+                for subject, currency, day, month, amount in spend:
+                    self._db.execute(
+                        "INSERT INTO spend(record_id, subject_class, currency, day, month, amount) VALUES (?,?,?,?,?,?)",
+                        (record["decision_id"], subject, currency, day, month, str(amount)),
+                    )
+                self._db.execute("COMMIT")
+            except BaseException:
+                self._db.execute("ROLLBACK")
+                raise
+            self._seq, self._head = record["seq"], h
+        for cb in list(self._listeners):
+            try:
+                cb(record)
+            except Exception:  # noqa: BLE001 - a listener (SIEM, feed) never breaks a decision
+                pass
+        return record
+
+    def add_listener(self, cb) -> None:
+        self._listeners.append(cb)
+
+    # --- reading ----------------------------------------------------------
+
+    def get(self, record_id: str) -> Optional[dict]:
+        row = self._db.execute("SELECT body FROM records WHERE record_id=?", (record_id,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def tail(self, after_seq: int = 0, limit: int = 100) -> list[dict]:
+        rows = self._db.execute(
+            "SELECT body FROM records WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, max(1, min(limit, 1000)))
+        ).fetchall()
+        return [json.loads(r[0]) for r in rows]
+
+    def replay(self, *, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, limit: int = 1000) -> list[dict]:
+        """Every record for a principal, in order (decisions and control records naming it)."""
+        if agent_instance:
+            rows = self._db.execute(
+                "SELECT body FROM records WHERE agent_instance=? ORDER BY seq LIMIT ?", (agent_instance, limit)
+            ).fetchall()
+        elif agent_class:
+            rows = self._db.execute(
+                "SELECT body FROM records WHERE agent_class=? ORDER BY seq LIMIT ?", (agent_class, limit)
+            ).fetchall()
+        else:
+            raise LedgerError("replay needs agent_instance or agent_class")
+        return [json.loads(r[0]) for r in rows]
+
+    def iter_all(self, batch: int = 1000) -> Iterator[dict]:
+        last = 0
+        while True:
+            rows = self._db.execute(
+                "SELECT seq, body FROM records WHERE seq > ? ORDER BY seq LIMIT ?", (last, batch)
+            ).fetchall()
+            if not rows:
+                return
+            for seq, body in rows:
+                last = seq
+                yield json.loads(body)
+
+    def iter_kind(self, kind: str) -> Iterator[dict]:
+        for row in self._db.execute("SELECT body FROM records WHERE kind=? ORDER BY seq", (kind,)):
+            yield json.loads(row[0])
+
+    def spend_rows(self) -> Iterator[tuple[str, str, str, str, str]]:
+        yield from self._db.execute("SELECT subject_class, currency, day, month, amount FROM spend")
+
+    def verify(self) -> dict:
+        return verify_records(self.iter_all(), self.key.public)
+
+    # --- escalations (mutable workflow state; every transition is also a ledger record)
+
+    def put_escalation(self, row: dict) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT INTO escalations(escalation_id, created_at, expires_at, record_id, fingerprint, summary, status)"
+                " VALUES (?,?,?,?,?,?, 'pending')",
+                (row["escalation_id"], row["created_at"], row["expires_at"], row["record_id"], row["fingerprint"], json.dumps(row["summary"])),
+            )
+
+    def get_escalation(self, escalation_id: str) -> Optional[dict]:
+        row = self._db.execute(
+            "SELECT escalation_id, created_at, expires_at, record_id, fingerprint, summary, status, decided_by, decided_at, used_by"
+            " FROM escalations WHERE escalation_id=?",
+            (escalation_id,),
+        ).fetchone()
+        if not row:
+            return None
+        keys = ("escalation_id", "created_at", "expires_at", "record_id", "fingerprint", "summary", "status", "decided_by", "decided_at", "used_by")
+        out = dict(zip(keys, row))
+        out["summary"] = json.loads(out["summary"])
+        return out
+
+    def list_escalations(self, status: Optional[str] = "pending", limit: int = 100) -> list[dict]:
+        q = "SELECT escalation_id FROM escalations"
+        args: tuple = ()
+        if status:
+            q += " WHERE status=?"
+            args = (status,)
+        q += " ORDER BY created_at LIMIT ?"
+        ids = [r[0] for r in self._db.execute(q, args + (limit,)).fetchall()]
+        return [e for e in (self.get_escalation(i) for i in ids) if e]
+
+    def transition_escalation(self, escalation_id: str, from_status: str, to_status: str, *, actor: Optional[str] = None, used_by: Optional[str] = None) -> bool:
+        """Compare-and-set; True if this call made the transition."""
+        with self._lock:
+            cur = self._db.execute(
+                "UPDATE escalations SET status=?, decided_by=COALESCE(?, decided_by),"
+                " decided_at=CASE WHEN ? IS NULL THEN decided_at ELSE ? END, used_by=COALESCE(?, used_by)"
+                " WHERE escalation_id=? AND status=?",
+                (to_status, actor, actor, now_iso(), used_by, escalation_id, from_status),
+            )
+            return cur.rowcount == 1
+
+    # --- replay protection (email envelopes, federation reports) ----------
+
+    def claim_nonce(self, scope: str, nonce: str, expires_at: float, now: float) -> bool:
+        """Record ``nonce`` once; False if it was already seen and is unexpired."""
+        with self._lock:
+            self._db.execute("DELETE FROM nonces WHERE expires_at < ?", (now,))
+            try:
+                self._db.execute("INSERT INTO nonces(scope, nonce, expires_at) VALUES (?,?,?)", (scope, nonce, expires_at))
+                return True
+            except sqlite3.IntegrityError:
+                return False
+
+    def close(self) -> None:
+        self._db.close()
+
+
+def verify_records(records: Iterable[dict], public: ed25519.Ed25519PublicKey) -> dict:
+    """Verify signature and chain of an ordered record stream.
+
+    Returns ``{"ok": bool, "count": n, "head": hash, "first_bad_seq": seq|None, "reason": str|None}``.
+    """
+    prev = GENESIS_HASH
+    expected_seq = 1
+    count = 0
+    for rec in records:
+        seq = rec.get("seq")
+        if seq != expected_seq:
+            return {"ok": False, "count": count, "head": prev, "first_bad_seq": expected_seq, "reason": "sequence gap or reorder"}
+        if rec.get("prev_hash") != prev:
+            return {"ok": False, "count": count, "head": prev, "first_bad_seq": seq, "reason": "prev_hash does not match"}
+        sig = rec.get("signature")
+        if not isinstance(sig, str) or not verify(public, without(rec, "signature"), sig):
+            return {"ok": False, "count": count, "head": prev, "first_bad_seq": seq, "reason": "bad signature"}
+        prev = record_hash(rec)
+        expected_seq += 1
+        count += 1
+    return {"ok": True, "count": count, "head": prev, "first_bad_seq": None, "reason": None}

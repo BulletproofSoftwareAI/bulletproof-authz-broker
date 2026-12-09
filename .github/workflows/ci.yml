@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04   # ships Python 3.12
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install (hash-pinned)
+        run: |
+          python3 --version
+          python3 -m venv .venv
+          .venv/bin/pip install --require-hashes -r requirements-dev.txt
+          .venv/bin/pip install --no-deps -e .
+      - name: Validate example policy
+        run: .venv/bin/python -c "import yaml; from aab.policy import parse_policy; parse_policy(yaml.safe_load(open('examples/policy.yaml')))"
+      - name: Tests
+        run: .venv/bin/python -m pytest -q
+
+  gateway-e2e:
+    # The A2A adapter end to end: the real gateway, patched, against a real PDP.
+    # If bulletproof-a2a-gateway is private, add a read-only token as the
+    # GATEWAY_READ_TOKEN secret.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/checkout@v5
+        with:
+          repository: BulletproofSoftwareAI/bulletproof-a2a-gateway
+          path: gateway
+          fetch-depth: 0
+          token: ${{ secrets.GATEWAY_READ_TOKEN || github.token }}
+      - name: Gateway suite with the patch (gateway's own pins)
+        working-directory: gateway
+        run: |
+          git checkout --detach "$(cat ../integrations/a2a-gateway/BASE_COMMIT)"
+          git apply --index ../integrations/a2a-gateway/*.patch
+          python3 -m venv /tmp/gw-venv
+          /tmp/gw-venv/bin/pip install --require-hashes -r requirements-dev.txt
+          /tmp/gw-venv/bin/python -m pytest -q
+          git reset --hard --quiet
+      - name: End to end (the test applies the patch to its own worktree)
+        env:
+          AAB_GATEWAY_CHECKOUT: ${{ github.workspace }}/gateway
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --require-hashes -r requirements-dev.txt
+          .venv/bin/pip install --no-deps -e .
+          .venv/bin/python -m pytest -q tests/integration

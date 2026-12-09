@@ -1,0 +1,133 @@
+# Operations
+
+## Install
+
+Python 3.12. Dependencies are hash-pinned.
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements.txt
+.venv/bin/pip install --no-deps -e .
+```
+
+Or the container: `docker build -t aab .` (non-root, hash-pinned; see `Dockerfile`).
+
+## First node, in minutes (F0.11)
+
+```bash
+aab init node                       # node key, starter policy, tokens (printed once)
+export AAB_SIGNING_KEY=node/node.pem AAB_POLICY=node/policy.yaml \
+       AAB_TOKENS_FILE=node/tokens.yaml AAB_LEDGER_PATH=node/ledger.db
+aab enroll research --identity did:key:z6Mk…     # starts in observe mode
+aab serve                                        # 127.0.0.1:8440
+```
+
+Point a PEP at it (`AAB_URL`, `AAB_NODE_ID` = the node id printed by
+`aab init`, `AAB_PEP_TOKEN` = the `pep` token). Everything the agent does is
+now recorded and nothing is blocked. Watch it:
+
+```bash
+export AAB_URL=http://127.0.0.1:8440 AAB_TOKEN=<operator token>
+aab feed -f
+aab propose research            # review the proposed grant
+aab propose research --apply    # write it, switch to enforce, reload
+```
+
+## Environment
+
+PDP:
+
+| Variable | Meaning |
+| --- | --- |
+| `AAB_SIGNING_KEY` | Node Ed25519 key (PEM, 0600). Its did:key is the node id PEPs and peers pin |
+| `AAB_POLICY` | Policy file (see `examples/policy.yaml`) |
+| `AAB_TOKENS_FILE` | API tokens: `{tokens: [{name, sha256, roles}]}`; create with `aab token create` |
+| `AAB_LEDGER_PATH` | SQLite ledger (default `aab-ledger.db`) |
+| `AAB_LEDGER_SYNC` | SQLite `synchronous`: `FULL` (default, durable) or `NORMAL` |
+| `VAULT_ADDR`, `VAULT_NAMESPACE`, `VAULT_CACERT` | Vault for `vault://` credentials (https only) |
+| `AAB_VAULT_TOKEN` / `AAB_VAULT_TOKEN_FILE` | The broker's own Vault token |
+| `AAB_VAULT_ALLOW_HTTP=1` | Development only: allow http Vault |
+| `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
+| `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
+
+PEP library (`PepClient.from_env`): `AAB_URL`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`,
+`AAB_TIMEOUT_S` (default 0.5), `AAB_OUTAGE_JOURNAL` (file for outage records).
+
+CLI remote commands: `AAB_URL`, `AAB_TOKEN`.
+
+## Roles and tokens
+
+`pep`, `attest_x509`, `operator`, `approver`, `auditor`. Give each PEP its
+own token (`aab token create gateway --roles pep`; restart the PDP to load it) so the ledger names which
+enforcement point asked. Only grant `attest_x509` to a PEP that terminates
+mTLS and verifies the client's X.509-SVID itself. Tokens are stored as SHA-256
+hashes only.
+
+## Day-2
+
+| Task | Command |
+| --- | --- |
+| Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
+| Unfreeze | `aab unfreeze …` |
+| Replay an agent's history | `aab replay --instance nhi_…` |
+| Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |
+| Reload policy | `aab reload` (an invalid policy is refused; the old one stays active) |
+| Verify the ledger | `aab verify-ledger` |
+| Export the ledger | `aab export --out ledger.jsonl` |
+| Reconstruct a cross-node interaction | `aab reconstruct dcn_… --trail did:key:A=a.jsonl --trail did:key:B=b.jsonl` |
+
+## Backups and keys
+
+- Back up the ledger with SQLite's online backup (`sqlite3 ledger.db ".backup …"`),
+  and the node key separately. The ledger is only as trustworthy as the key's
+  custody: keep it on the PDP host, 0600, readable by the service user only.
+- The node id is the key. Rotating it means a new node id that every PEP and
+  peer must pin. Keep the old public key to verify the old ledger
+  (`aab verify-ledger --key old.pem`).
+
+## Web adapter (Phase 1)
+
+Run `bulletproof-markdown-for-agents` reachable from the adapter, with its
+injection envelope on and no hosts marked trusted (the adapter refuses
+unframed content). Set `web.converter_url` in policy; build the adapter with
+`WebAdapter.from_policy(pep, principal_fn, policy.web)`. Grant agents
+`web.read: [get]` and the hosts they may read as reach (`web:*.example.com`).
+
+## Email adapter (Phase 2)
+
+Your MTA must, at the boundary:
+
+1. verify SPF/DKIM/DMARC and **prepend** `Authentication-Results` with your
+   authserv-id (list it in `email.authserv_ids`);
+2. **remove** any incoming `Authentication-Results` that claims your
+   authserv-id (RFC 8601 §5). The adapter trusts the first header that
+   carries a trusted authserv-id.
+
+Then hand each message to `EmailAdapter.receive(raw_bytes)` (for example from
+an LMTP or milter hook). Signed intents become decisions; everything else
+becomes a non-actionable triage item for the queue named in `email.senders`.
+For outbound mail, `EmailAdapter.compose(...)` returns a sealed message for
+your MTA to send.
+
+DKIM alignment is checked without a public-suffix list: the signing domain
+must equal the From domain or be a parent of it with at least two labels.
+Prefer DMARC results from your MTA, which use the organizational domain.
+
+## Federation (Phase 3)
+
+1. Exchange node ids out of band, and pin each other in `federation.peers`
+   with a `ceiling` and a `trust` weight.
+2. List the agent classes you publish under `federation.publish`.
+3. Bind a peer's agent to a local class with the identity
+   `card-issuer:<peer node id>` and give it a grant; the peer ceiling still
+   caps it.
+4. `POST /v1/federation/discover` (operator) refreshes the directory from
+   peers; quarantined items are at `GET /v1/federation/quarantine`.
+5. Peers submit reputation reports to `POST /v1/federation/reports`; set
+   `federation.min_reputation` to stop engaging subjects below it.
+
+## Latency (F0.12)
+
+`tests/test_latency.py` measures in-process decide p99 with durable ledger
+writes (`synchronous=FULL`). On the development container it measured about
+11 ms against the 50 ms budget. Validate on your hardware under your load.

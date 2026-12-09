@@ -27,6 +27,39 @@ The gateway and the markdown converter are **unified under** the control plane, 
 7. One gate, three faces — A2A, web, and email funnel to the same decision and the same evidence trail.
 8. Local by default, federated by choice.
 
+## Status
+
+All four phases are implemented in this repository:
+
+| Phase | What | Where |
+| --- | --- | --- |
+| 0 | Control plane: decide, four-axis grant + spend, delegation intersection, credential broker, signed ledger, identity (SPIFFE / did:key / agent cards), observe → propose → enforce, flight recorder (feed, replay, freeze), escalations, CLI | `src/aab/` |
+| 0 | A2A adapter: a patch to `bulletproof-a2a-gateway` plus the PEP library | [`integrations/a2a-gateway`](integrations/a2a-gateway/README.md), `src/aab/pep/` |
+| 1 | Web adapter: authorized, SSRF-checked ingest through `bulletproof-markdown-for-agents`; content-derived actions decided on policy alone | `src/aab/pep/web.py` |
+| 2 | Email adapter: sender authentication, signed typed intents with store-and-forward anti-replay, legacy triage, governed outbound | `src/aab/mail.py`, `src/aab/pep/email.py` |
+| 3 | Federation: published cards, portable decisions, local enforcement under peer ceilings, discovery with quarantine, reputation, cross-node evidence | `src/aab/federation.py`, `src/aab/peers.py` |
+
+## Quick start
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/pip install --require-hashes -r requirements-dev.txt
+.venv/bin/pip install --no-deps -e .
+.venv/bin/aab init node        # node key, starter policy, API tokens
+```
+
+Then follow [`docs/OPERATIONS.md`](docs/OPERATIONS.md). How it works: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+A policy using every section: [`examples/policy.yaml`](examples/policy.yaml).
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+The end-to-end test against the real gateway runs when `AAB_GATEWAY_CHECKOUT`
+points at a checkout of `bulletproof-a2a-gateway` (see the integration README).
+
 ## Spec
 
 The full product specification — all phases (0–3), user journeys, features with acceptance criteria, non-functional requirements, roadmap, and technical-contract appendices — is in [`docs/PRD.md`](docs/PRD.md).

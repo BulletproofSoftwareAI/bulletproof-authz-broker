@@ -1,0 +1,95 @@
+"""Observe -> propose -> enforce (PRD §5.3, F0.9).
+
+The broker records an observe-mode agent's real activity; this module turns
+that corpus into a *proposed* baseline grant: every capability/verb it was
+seen using, the highest classification it touched, every reach it used, and a
+daily budget at the highest daily spend seen. Nothing is applied
+automatically: a human reviews the proposal and applies it (``aab propose
+--apply``), which writes the grant into the single policy file, switches the
+class to ``enforce`` and bumps ``policy_version``.
+
+Excluded from the corpus: hard denials (unverified identity, unbound class,
+frozen, forged chains), because those are not the agent's legitimate
+behaviour and must never be laundered into a grant.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections import defaultdict
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Iterable
+
+from .policy import Policy
+
+HARD_REASONS = {"identity not verified", "identity not bound to agent class", "frozen", "delegation chain invalid"}
+
+
+def propose_grant(records: Iterable[dict], agent_class: str, policy: Policy) -> dict:
+    caps: dict[str, set[str]] = defaultdict(set)
+    reach: set[str] = set()
+    top_rank = -1
+    daily: dict[tuple[str, str], Decimal] = defaultdict(Decimal)
+    n = 0
+    would_deny = 0
+    first = last = None
+    for rec in records:
+        if rec.get("kind") != "decision" or (rec.get("principal") or {}).get("agent_class") != agent_class:
+            continue
+        if rec.get("reason") in HARD_REASONS or rec.get("decision") != "allow":
+            continue
+        n += 1
+        first = first or rec.get("ts")
+        last = rec.get("ts")
+        if rec.get("would_be") not in (None, "allow"):
+            would_deny += 1
+        a = rec.get("action") or {}
+        caps[a.get("capability", "")].add(a.get("verb", ""))
+        cls = (rec.get("resource") or {}).get("classification")
+        if cls in policy.levels:
+            top_rank = max(top_rank, policy.rank(cls))
+        ctx = rec.get("context") or {}
+        if ctx.get("reach"):
+            reach.add(ctx["reach"])
+        if ctx.get("amount") and ctx.get("currency"):
+            daily[(ctx["currency"], str(rec.get("ts", ""))[:10])] += Decimal(ctx["amount"])
+
+    grant: dict = {
+        "capabilities": {c: sorted(v) for c, v in sorted(caps.items()) if c},
+        "ceiling": policy.levels[top_rank] if top_rank >= 0 else policy.levels[0],
+        "reach": sorted(reach),
+    }
+    if daily:
+        by_cur: dict[str, Decimal] = defaultdict(Decimal)
+        for (cur, _day), total in daily.items():
+            by_cur[cur] = max(by_cur[cur], total)
+        cur, peak = max(by_cur.items(), key=lambda kv: kv[1])
+        grant["budget"] = {"limit": str(peak), "currency": cur, "period": "day"}
+    return {
+        "agent_class": agent_class,
+        "observed_actions": n,
+        "would_have_been_denied_or_escalated": would_deny,
+        "window": {"first": first, "last": last},
+        "proposed_grant": grant,
+    }
+
+
+def apply_proposal(doc: dict, agent_class: str, grant: dict, new_version: str | None = None) -> dict:
+    """A copy of the policy document with ``grant`` applied and the class set to enforce."""
+    out = copy.deepcopy(doc)
+    agent = out["agents"][agent_class]
+    agent["grant"] = grant
+    agent["mode"] = "enforce"
+    out["policy_version"] = new_version or next_version(str(doc.get("policy_version", "")))
+    return out
+
+
+def next_version(current: str) -> str:
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    if current.startswith(today + "."):
+        try:
+            return f"{today}.{int(current.split('.', 1)[1]) + 1}"
+        except ValueError:
+            pass
+    return f"{today}.1"
