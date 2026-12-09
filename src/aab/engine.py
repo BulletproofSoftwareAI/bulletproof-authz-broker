@@ -1,0 +1,661 @@
+"""The decision core (PDP): one lifecycle for every surface (PRD §4.2).
+
+    1. Authenticate the agent (and, through the delegation chain, whom it acts for).
+    2. Authorize on capability, classification ceiling, reach, time (+ spend),
+       for the agent's own grant AND every ancestor's: delegation intersection.
+    3. Broker the credential on allow (an obligation; never the secret).
+    4. Decide allow / deny / escalate.
+    5. Record a signed, hash-chained ledger record, and sign the response.
+
+Hard vs soft outcomes
+---------------------
+Authorization outcomes are *soft*: in observe mode they become ``would_be``
+and the response is ``allow`` (PRD A.1). Four outcomes are *hard* and deny in
+every mode, because observe mode records an agent's real behaviour; it is not
+a way around who the agent is:
+
+* the identity did not verify ("identity is the gate", principle 1);
+* the verified identity is not bound to the claimed agent class or version;
+* the principal or an ancestor is frozen (the kill switch must always work);
+* the delegation chain is forged or inconsistent (not merely too narrow).
+
+Mode
+----
+Effective mode is ``enforce`` if policy says so for the agent class OR the
+request asks for it. A request can never downgrade enforce to observe.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+from typing import Any, Callable, Optional
+
+from .broker import CredentialBroker
+from .canonical import digest, without
+from .crypto import SigningKey
+from .grant import (
+    Grant,
+    caps_allow,
+    capability_matches,
+    normalize_reach,
+    period_key,
+    reach_matches,
+    validate_capability,
+)
+from .identity import CLOCK_SKEW_S, IdentityError, IdentityVerifier, VerifiedIdentity
+from .ids import decision_id as new_decision_id
+from .ids import new_id
+from .ledger import Ledger, now_iso
+from .logsafe import get_logger, lg
+from .mail import JTI_RE, IntentError
+from .models import DecideRequest, request_digest_body, request_fingerprint
+from .peers import Peer, PortableDecisionError, parse_peers, verify_portable_decision
+from .policy import Policy, load_policy
+
+logger = get_logger(__name__)
+
+REASONS = {
+    "allow": "within grant",
+    "capability": "capability not granted",
+    "classification": "classification exceeds ceiling",
+    "time": "out of time window",
+    "reach": "reach denied",
+    "delegation": "delegation intersection denied",
+    "spend": "budget exceeded",
+    "escalate": "escalated for human approval",
+    "frozen": "frozen",
+    "identity": "identity not verified",
+    "binding": "identity not bound to agent class",
+    "chain": "delegation chain invalid",
+    "approved": "approved by human",
+    "approval": "approval not valid for this request",
+    "reputation": "reputation below threshold",
+    "intent": "request does not match the signed intent",
+    "replay": "message replayed",
+}
+
+AXES = ("capability", "classification", "reach", "time", "spend")
+
+
+@dataclass
+class PepCaller:
+    """The authenticated PEP (or operator) making the call."""
+
+    name: str
+    roles: frozenset[str]
+
+
+@dataclass
+class Outcome:
+    decision: str  # allow | deny | escalate
+    reason: str
+    failed_axis: Optional[str] = None
+    failed_link: Optional[int] = None
+    hard: bool = False
+    detail: Optional[str] = None
+
+
+@dataclass
+class _ChainEntry:
+    label: str  # agent class (or peer:alias for a peer ceiling)
+    grant: Grant
+
+
+@dataclass
+class EngineState:
+    frozen_instances: set[str] = field(default_factory=set)
+    frozen_classes: set[str] = field(default_factory=set)
+    spend: dict[tuple[str, str, str], Decimal] = field(default_factory=dict)
+
+
+class ControlPlane:
+    """The PDP. Thread-safe; one instance per node."""
+
+    def __init__(
+        self,
+        policy_path: str | Path,
+        ledger: Ledger,
+        key: SigningKey,
+        broker: Optional[CredentialBroker] = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+    ):
+        self.policy_path = Path(policy_path)
+        self.ledger = ledger
+        self.key = key
+        self.node_id = key.did
+        self.broker = broker or CredentialBroker()
+        self.clock = clock
+        self._lock = threading.RLock()
+        self.state = EngineState()
+        self.reputation: Any = None  # set by the federation layer (Phase 3)
+        self.policy: Policy
+        self.verifier: IdentityVerifier
+        self.peers: dict[str, Peer] = {}
+        self._activate(load_policy(self.policy_path), actor="startup")
+        self._rebuild_state()
+
+    # --- policy -------------------------------------------------------------
+
+    def _activate(self, policy: Policy, actor: str) -> None:
+        peers = parse_peers(policy.federation, policy.levels)
+        verifier = IdentityVerifier(policy.identity, tuple(peers), base_dir=self.policy_path.parent)
+        for a in policy.agents.values():
+            for m in a.credentials.values():
+                if m.ref.startswith("dev://") and not self.broker.allow_dev:
+                    raise ValueError(
+                        f"agents.{a.agent_class}.credentials uses {m.ref} but dev credentials are disabled"
+                        " (AAB_ALLOW_DEV_CREDENTIALS=1 for development only)"
+                    )
+        with self._lock:
+            self.policy, self.verifier, self.peers = policy, verifier, peers
+        self.ledger.append(
+            "control",
+            {
+                "action": {"capability": "aab.policy.activate", "verb": "activate"},
+                "policy_version": policy.version,
+                "detail": {"policy_digest": policy.digest, "agents": sorted(policy.agents)},
+                "human_actor": actor,
+            },
+        )
+        logger.info("policy %s activated (%s)", lg(policy.version), policy.digest)
+
+    def reload_policy(self, actor: str) -> Policy:
+        """Load and validate the policy file; on any error keep the current one."""
+        policy = load_policy(self.policy_path)
+        self._activate(policy, actor)
+        return policy
+
+    def _rebuild_state(self) -> None:
+        """Freeze state and spend totals come from the ledger, so they survive restarts."""
+        st = EngineState()
+        for rec in self.ledger.iter_kind("control"):
+            cap = (rec.get("action") or {}).get("capability")
+            target = rec.get("target") or {}
+            if cap in ("aab.freeze", "aab.unfreeze"):
+                inst, cls = target.get("agent_instance"), target.get("agent_class")
+                bucket, key = (st.frozen_instances, inst) if inst else (st.frozen_classes, cls)
+                if key:
+                    (bucket.add if cap == "aab.freeze" else bucket.discard)(key)
+        for subject, currency, day, month, amount in self.ledger.spend_rows():
+            a = Decimal(amount)
+            for pk in (f"day:{day}", f"month:{month}", "total"):
+                k = (subject, currency, pk)
+                st.spend[k] = st.spend.get(k, Decimal(0)) + a
+        with self._lock:
+            self.state = st
+
+    # --- control actions ----------------------------------------------------
+
+    def freeze(self, *, actor: str, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, reason: str = "", unfreeze: bool = False) -> dict:
+        if bool(agent_instance) == bool(agent_class):
+            raise ValueError("freeze exactly one of agent_instance or agent_class")
+        cap = "aab.unfreeze" if unfreeze else "aab.freeze"
+        with self._lock:
+            rec = self.ledger.append(
+                "control",
+                {
+                    "action": {"capability": cap, "verb": "unfreeze" if unfreeze else "freeze"},
+                    "principal": {"agent_class": agent_class, "agent_instance": agent_instance} if agent_class or agent_instance else None,
+                    "target": {"agent_instance": agent_instance} if agent_instance else {"agent_class": agent_class},
+                    "human_actor": actor,
+                    "reason": reason[:500],
+                    "policy_version": self.policy.version,
+                },
+            )
+            bucket = self.state.frozen_instances if agent_instance else self.state.frozen_classes
+            key = agent_instance or agent_class
+            (bucket.discard if unfreeze else bucket.add)(key)
+        return rec
+
+    def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
+        return agent_instance in self.state.frozen_instances or agent_class in self.state.frozen_classes
+
+    def decide_escalation(self, escalation_id: str, *, approve: bool, actor: str, note: str = "") -> dict:
+        esc = self.ledger.get_escalation(escalation_id)
+        if esc is None:
+            raise KeyError("no such escalation")
+        to = "approved" if approve else "rejected"
+        if not self.ledger.transition_escalation(escalation_id, "pending", to, actor=actor):
+            raise ValueError(f"escalation is {esc['status']}, not pending")
+        return self.ledger.append(
+            "control",
+            {
+                "action": {"capability": "aab.escalation." + ("approve" if approve else "reject"), "verb": to},
+                "principal": {k: esc["summary"]["principal"].get(k) for k in ("agent_class", "agent_instance")},
+                "target": {"escalation_id": escalation_id, "decision_id": esc["record_id"]},
+                "human_actor": actor,
+                "reason": note[:500],
+                "policy_version": self.policy.version,
+            },
+        )
+
+    def record_observation(self, caller: PepCaller, decision_id: Optional[str], obs_type: str, detail: dict) -> dict:
+        body: dict[str, Any] = {
+            "action": {"capability": "aab.observation", "verb": obs_type[:64]},
+            "target": {"decision_id": decision_id},
+            "detail": detail,
+            "pep": caller.name,
+        }
+        if decision_id:
+            ref = self.ledger.get(decision_id)
+            if ref and ref.get("principal"):
+                body["principal"] = {k: ref["principal"].get(k) for k in ("agent_class", "agent_instance", "agent_version")}
+        return self.ledger.append("observation", body)
+
+    def record_outage(self, caller: PepCaller, detail: dict) -> dict:
+        return self.ledger.append(
+            "control",
+            {
+                "action": {"capability": "aab.outage", "verb": "report"},
+                "detail": detail,
+                "pep": caller.name,
+                "policy_version": self.policy.version,
+            },
+        )
+
+    # --- the decision ---------------------------------------------------------
+
+    def decide(self, req: DecideRequest, caller: PepCaller) -> dict:
+        now = self.clock()
+        policy, verifier, peers = self.policy, self.verifier, self.peers
+        body = request_digest_body(req)
+        rdigest = digest(body)
+        # The proof may bind to the request; that digest excludes the proof itself.
+        proofless = dict(body)
+        proofless["principal"] = dict(body["principal"])
+        proofless["principal"]["identity"] = without(body["principal"]["identity"], "proof")
+        bind_digest = digest(proofless)
+        agent = policy.agent(req.principal.agent_class)
+        mode = "enforce" if (req.mode == "enforce" or (agent is not None and agent.mode == "enforce")) else "observe"
+
+        verified: Optional[VerifiedIdentity] = None
+        outcome: Optional[Outcome] = None
+        chain: list[_ChainEntry] = []
+        try:
+            verified = verifier.verify(
+                req.principal,
+                request_digest=bind_digest,
+                pep_can_attest_x509="attest_x509" in caller.roles,
+                now=now,
+                async_max_age_s=policy.email.replay_window_s if req.surface == "email" else None,
+            )
+        except IdentityError as exc:
+            outcome = Outcome("deny", REASONS["identity"], hard=True, detail=str(exc))
+
+        if outcome is None:
+            outcome = self._check_binding(req, verified, agent)
+        intent_info = None
+        if outcome is None and req.surface == "email" and verified is not None and isinstance(verified.claims.get("intent"), dict):
+            outcome, intent_info = self._check_intent(req, policy, verified, now)
+        human_actor = None
+        escalation_id = None
+        spend_rows: list[tuple[str, str, str, str, Decimal]] = []
+
+        with self._lock:
+            if outcome is None:
+                outcome, chain = self._check_chain(req, policy, peers, verified, now)
+            if outcome is None:
+                outcome = self._authorize(req, policy, chain, verified, now)
+
+            would_be = None
+            final = outcome
+            if not outcome.hard:
+                if outcome.decision == "escalate" and req.context.approval_id:
+                    final, human_actor = self._redeem_approval(req, outcome, now)
+                if mode == "observe":
+                    would_be = final.decision
+                    final = Outcome("allow", "observe mode", final.failed_axis, final.failed_link, detail=final.detail)
+
+            did = new_decision_id()
+            if final.decision == "escalate":
+                escalation_id = new_id("esc")
+
+            if final.decision == "allow" and req.context.amount is not None and req.context.amount > 0:
+                day, month = period_key("day", now), period_key("month", now)
+                for entry in chain:
+                    spend_rows.append((entry.label, req.context.currency, day, month, req.context.amount))
+
+            obligations = []
+            if final.decision == "allow" and agent is not None:
+                for pattern, m in sorted(agent.credentials.items()):
+                    if capability_matches(pattern, req.action.capability):
+                        cid = self.broker.register(did, m.ref, m.ttl_s, m.inject, caller.name, policy.decision_ttl_s)
+                        obligations.append({"type": "inject_credential", "ref": m.ref, "ttl_s": m.ttl_s, "credential_id": cid, "inject": m.inject})
+                        break
+
+            issued = now.astimezone(timezone.utc)
+            record_body: dict[str, Any] = {
+                "decision_id": did,
+                "ts": now_iso(),
+                "principal": {
+                    "agent_class": req.principal.agent_class,
+                    "agent_version": req.principal.agent_version,
+                    "agent_instance": req.principal.agent_instance,
+                    "identity": {"scheme": req.principal.identity.scheme, "subject": req.principal.identity.subject, "verified": verified is not None},
+                },
+                "delegation_chain": [link.decision_id for link in req.delegation_chain],
+                "delegation_nodes": [link.node_id for link in req.delegation_chain] if any(l.node_id for l in req.delegation_chain) else None,
+                "surface": req.surface,
+                "action": req.action.model_dump(),
+                "resource": req.resource.model_dump(),
+                "context": {
+                    "reach": req.context.reach,
+                    "amount": str(req.context.amount) if req.context.amount is not None else None,
+                    "currency": req.context.currency,
+                    "requested_at": req.context.requested_at.isoformat() if req.context.requested_at else None,
+                    "approval_id": req.context.approval_id,
+                    "derived_from": req.context.derived_from or None,
+                    "tainted": req.context.tainted or None,
+                },
+                "intent": intent_info,
+                "decision": final.decision,
+                "reason": final.reason,
+                "failed_axis": final.failed_axis,
+                "failed_link": final.failed_link,
+                "detail": final.detail,
+                "would_be": would_be,
+                "obligations": [without(o, "credential_id") for o in obligations],
+                "policy_version": policy.version,
+                "mode": mode,
+                "human_actor": human_actor,
+                "escalation_id": escalation_id,
+                "request_digest": rdigest,
+                "pep": caller.name,
+            }
+            self.ledger.append("decision", record_body, spend=spend_rows)
+            for subject, currency, day, month, amount in spend_rows:
+                for pk in (f"day:{day}", f"month:{month}", "total"):
+                    k = (subject, currency, pk)
+                    self.state.spend[k] = self.state.spend.get(k, Decimal(0)) + amount
+
+            if escalation_id:
+                self.ledger.put_escalation(
+                    {
+                        "escalation_id": escalation_id,
+                        "created_at": now_iso(),
+                        "expires_at": (issued + timedelta(seconds=policy.approval_ttl_s)).isoformat(),
+                        "record_id": did,
+                        "fingerprint": digest(request_fingerprint(req)),
+                        "summary": {
+                            "principal": record_body["principal"],
+                            "on_behalf_of": record_body["delegation_chain"],
+                            "surface": req.surface,
+                            "action": record_body["action"],
+                            "resource": record_body["resource"],
+                            "context": record_body["context"],
+                            "why": final.detail or final.reason,
+                            "failed_axis": final.failed_axis,
+                        },
+                    }
+                )
+
+        response: dict[str, Any] = {
+            "decision": final.decision,
+            "decision_id": did,
+            "obligations": obligations,
+            "reason": final.reason,
+            "policy_version": policy.version,
+            "mode": mode,
+            "would_be": would_be,
+            "failed_axis": final.failed_axis,
+            "escalation_id": escalation_id,
+            # Echo of what was decided, so any PEP (in any language) can check
+            # the signed decision is for the call it is about to make, and so a
+            # decision is portable: self-describing wherever it is verified.
+            "principal": {"agent_class": req.principal.agent_class, "agent_instance": req.principal.agent_instance},
+            # The identity the decision was about (a public key or SPIFFE ID),
+            # so reputation reports can name who a decision concerned.
+            "subject": req.principal.identity.subject,
+            "delegation_chain": [link.decision_id for link in req.delegation_chain],
+            "action": req.action.model_dump(),
+            "resource": req.resource.model_dump(),
+            "surface": req.surface,
+            "request_digest": rdigest,
+            "issued_at": issued.isoformat(),
+            "expires_at": (issued + timedelta(seconds=policy.decision_ttl_s)).isoformat(),
+            "node_id": self.node_id,
+        }
+        response["signature"] = self.key.sign(response)
+        return response
+
+    # --- steps ---------------------------------------------------------------
+
+    def _check_intent(self, req: DecideRequest, policy: Policy, v: VerifiedIdentity, now: datetime) -> tuple[Optional[Outcome], Optional[dict]]:
+        """Email (Phase 2): the request must be exactly what the sender signed, once.
+
+        The proof is the sender agent's signed intent (see :mod:`aab.mail`).
+        Its action, resource and amount are re-derived here from the signed
+        claims and the policy's intent schema, so a PEP cannot substitute a
+        different action; its ``jti`` is claimed once until ``exp`` (F2.5).
+        """
+        claims = v.claims
+        intent, msg, jti = claims.get("intent"), claims.get("msg"), claims.get("jti")
+
+        def bad(detail: str, reason: str = "intent") -> tuple[Outcome, None]:
+            return Outcome("deny", REASONS[reason], hard=True, detail=detail), None
+
+        if not isinstance(jti, str) or not JTI_RE.match(jti):
+            return bad("signed intent needs a jti")
+        if not isinstance(msg, dict) or not isinstance(msg.get("from"), str):
+            return bad("signed intent needs msg.from")
+        spec = policy.email.intents.get(intent.get("type")) if isinstance(intent.get("type"), str) else None
+        if spec is None:
+            return bad("intent type is not declared in policy")
+        try:
+            want = spec.to_action(intent.get("params", {}), msg["from"])
+        except IntentError as exc:
+            return bad(f"intent: {exc}")
+        got = {
+            "capability": req.action.capability,
+            "verb": req.action.verb,
+            "resource": req.resource.id,
+            "classification": req.resource.classification,
+            "reach": req.context.reach,
+            "amount": req.context.amount,
+            "currency": req.context.currency,
+        }
+        if got != want:
+            diff = sorted(k for k in want if want[k] != got[k])
+            return bad(f"request differs from signed intent in {diff}")
+        if req.delegation_chain:
+            return bad("a signed intent is the sender's own request; it carries no delegation chain")
+        if not self.ledger.claim_nonce(f"email:{v.subject}", jti, float(claims["exp"]) + CLOCK_SKEW_S, now.timestamp()):
+            return bad("intent jti already used", "replay")
+        return None, {"type": spec.type, "jti": jti, "from": msg["from"][:254], "message_id": str(msg.get("message_id", ""))[:300] or None}
+
+    def _check_binding(self, req: DecideRequest, v: Optional[VerifiedIdentity], agent) -> Optional[Outcome]:
+        if v is None:
+            return None
+        if agent is None:
+            return Outcome("deny", REASONS["binding"], hard=True, detail="agent class is not enrolled in policy")
+        if not (v.bindings & agent.identities):
+            return Outcome("deny", REASONS["binding"], hard=True, detail="verified identity is not bound to this agent class")
+        if v.attested_class is not None and v.attested_class != req.principal.agent_class:
+            return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent class")
+        if v.attested_version is not None and v.attested_version != req.principal.agent_version:
+            return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent version")
+        if agent.versions and req.principal.agent_version not in agent.versions:
+            return Outcome("deny", REASONS["binding"], hard=True, detail="agent version is not pinned in policy")
+        if self.is_frozen(req.principal.agent_class, req.principal.agent_instance):
+            return Outcome("deny", REASONS["frozen"], hard=True)
+        return None
+
+    def _check_chain(self, req: DecideRequest, policy: Policy, peers: dict[str, Peer], v: VerifiedIdentity, now: datetime) -> tuple[Optional[Outcome], list[_ChainEntry]]:
+        links = req.delegation_chain
+        entries: list[_ChainEntry] = []
+
+        def bad(why: str, i: Optional[int] = None) -> tuple[Outcome, list]:
+            return Outcome("deny", REASONS["chain"], "delegation", i, hard=True, detail=why), []
+
+        if len(links) > policy.delegation_max_depth:
+            return bad("delegation chain deeper than delegation.max_depth")
+        seen_ids: list[str] = []
+        for i, link in enumerate(links):
+            target_class = req.principal.agent_class if i + 1 == len(links) else None
+            if link.node_id and link.node_id != self.node_id:
+                # Remote parent (Phase 3): a peer's signed, portable decision.
+                if link.decision is None:
+                    return bad("remote link carries no signed decision", i)
+                try:
+                    d = verify_portable_decision(link.decision, peers, now, max_age_s=policy.delegation_max_age_s)
+                except PortableDecisionError as exc:
+                    return bad(f"remote decision: {exc}", i)
+                if d["node_id"] != link.node_id or d.get("decision_id") != link.decision_id:
+                    return bad("remote link does not match its decision", i)
+                if d.get("decision") != "allow" or d.get("would_be") not in (None, "allow"):
+                    return bad("remote parent decision was not an allow", i)
+                cap = (d.get("action") or {}).get("capability", "")
+                if not any(capability_matches(p, cap) for p in policy.delegation_capabilities):
+                    return bad("remote parent decision is not a delegation", i)
+                rec_principal = d.get("principal") or {}
+                rec_resource = d.get("resource") or {}
+                peer = peers[d["node_id"]]
+                entries.append(_ChainEntry(f"peer:{peer.alias}", peer.ceiling))
+                low = self._reputation_below(policy, d.get("subject"))
+                if low:
+                    return Outcome("deny", REASONS["reputation"], "reputation", i, detail=f"remote delegator: {low}"), []
+            else:
+                rec = self.ledger.get(link.decision_id)
+                if rec is None or rec.get("kind") != "decision":
+                    return bad("parent decision not found in ledger", i)
+                effective = rec.get("would_be") or rec.get("decision")
+                if effective != "allow" or rec.get("decision") != "allow":
+                    return bad("parent decision was not an allow", i)
+                rec_principal = rec.get("principal") or {}
+                if link.agent_instance is None or rec_principal.get("agent_instance") != link.agent_instance:
+                    return bad("link agent_instance does not match the parent decision", i)
+                if rec.get("delegation_chain") != seen_ids:
+                    return bad("parent decision was made under a different chain", i)
+                cap = (rec.get("action") or {}).get("capability", "")
+                if not any(capability_matches(p, cap) for p in policy.delegation_capabilities):
+                    return bad("parent decision is not a delegation", i)
+                try:
+                    ts = datetime.fromisoformat(rec["ts"].replace("Z", "+00:00"))
+                except (KeyError, ValueError):
+                    return bad("parent decision has no timestamp", i)
+                if (now - ts).total_seconds() > policy.delegation_max_age_s:
+                    return bad("parent decision older than delegation.max_age_s", i)
+                parent_class = rec_principal.get("agent_class")
+                parent_policy = policy.agent(parent_class) if parent_class else None
+                if parent_policy is None:
+                    return bad("parent agent class is no longer in policy", i)
+                if self.is_frozen(parent_class, rec_principal.get("agent_instance", "")):
+                    return Outcome("deny", REASONS["frozen"], "delegation", i, hard=True, detail="an ancestor is frozen"), []
+                rec_resource = rec.get("resource") or {}
+                entries.append(_ChainEntry(parent_class, parent_policy.grant))
+            # The parent delegated to exactly the next hop.
+            if target_class is None:
+                nxt = links[i + 1]
+                if nxt.node_id and nxt.node_id != self.node_id:
+                    nd = nxt.decision or {}
+                    target_class = (nd.get("principal") or {}).get("agent_class")
+                else:
+                    nrec = self.ledger.get(nxt.decision_id) or {}
+                    target_class = (nrec.get("principal") or {}).get("agent_class")
+            if rec_resource.get("id") != f"agent:{target_class}":
+                return bad("parent decision delegated to a different agent class", i)
+            seen_ids.append(link.decision_id)
+
+        own = policy.agent(req.principal.agent_class)
+        # A remote agent bound through a peer-issued card is capped by that peer's ceiling.
+        if v is not None and v.issuer is not None and v.issuer in peers:
+            peer = peers[v.issuer]
+            entries.append(_ChainEntry(f"peer:{peer.alias}", peer.ceiling))
+            low = self._reputation_below(policy, v.subject)
+            if low:
+                return Outcome("deny", REASONS["reputation"], "reputation", None, detail=low), []
+        entries.append(_ChainEntry(req.principal.agent_class, own.grant))
+        return None, entries
+
+    def _reputation_below(self, policy: Policy, subject: Any) -> Optional[str]:
+        """Phase 3: a federated subject under ``federation.min_reputation`` is not engaged."""
+        min_rep = float((policy.federation or {}).get("min_reputation", 0.0))
+        if self.reputation is None or min_rep <= 0:
+            return None
+        if not isinstance(subject, str):
+            return "subject unknown"
+        score = self.reputation.score(subject)
+        return f"score {score:.2f} < {min_rep:.2f}" if score < min_rep else None
+
+    def _authorize(self, req: DecideRequest, policy: Policy, chain: list[_ChainEntry], v, now: datetime) -> Outcome:
+        """Evaluate every grant in the chain; the agent's own grant first, for clear reasons."""
+        own_index = len(chain) - 1
+        order = [own_index] + list(range(own_index))
+        escalation: Optional[Outcome] = None
+        cap, verb = req.action.capability, req.action.verb
+        if not validate_capability(cap):
+            return Outcome("deny", REASONS["capability"], "capability", detail="malformed capability")
+        cls = req.resource.classification
+        if cls not in policy.levels:
+            return Outcome("deny", REASONS["classification"], "classification", detail="unknown classification label")
+        reach = normalize_reach(req.context.reach) if req.context.reach is not None else None
+        if req.context.reach is not None and reach is None:
+            return Outcome("deny", REASONS["reach"], "reach", detail="malformed reach")
+        amount = req.context.amount
+        tainted = req.context.tainted or bool(req.context.derived_from)
+
+        for idx in order:
+            entry = chain[idx]
+            g = entry.grant
+            is_own = idx == own_index
+            link = None if is_own else idx
+
+            def fail(axis: str, detail: Optional[str] = None) -> Outcome:
+                reason = REASONS[axis] if is_own else REASONS["delegation"]
+                return Outcome("deny", reason, axis, link, detail=detail if is_own else f"{entry.label}: {detail or REASONS[axis]}")
+
+            # capability
+            if not caps_allow(g.capabilities, cap, verb):
+                if caps_allow(g.escalate_capabilities, cap, verb):
+                    escalation = escalation or Outcome("escalate", REASONS["escalate"], "capability", link, detail=f"{entry.label}: capability requires human approval")
+                else:
+                    return fail("capability")
+            # classification
+            if g.ceiling is None or policy.rank(cls) > policy.rank(g.ceiling):
+                return fail("classification")
+            # reach
+            if reach is None:
+                if g.reach:
+                    return fail("reach", "request did not state its reach")
+            elif not any(reach_matches(p, reach) for p in g.reach):
+                return fail("reach")
+            # time
+            if not g.time.allows(now):
+                return fail("time")
+            # spend
+            if amount is not None and amount > 0:
+                # No budget is no authority to spend, at every link of the chain.
+                if g.budget is None:
+                    return fail("spend", "no budget granted")
+                if g.budget.currency != req.context.currency:
+                    return fail("spend", "currency differs from budget")
+                spent = self.state.spend.get((entry.label, g.budget.currency, _pk(g.budget.period, now)), Decimal(0))
+                if amount > g.budget.limit - spent:
+                    return fail("spend")
+                if g.escalate_above is not None and amount > g.escalate_above:
+                    escalation = escalation or Outcome("escalate", REASONS["escalate"], "spend", link, detail=f"{entry.label}: amount above escalation threshold")
+            # provenance (Phases 1–2): authority never comes from content
+            if tainted and any(capability_matches(p, cap) for p in g.tainted_escalate):
+                escalation = escalation or Outcome("escalate", REASONS["escalate"], "provenance", link, detail=f"{entry.label}: action derived from untrusted content")
+        return escalation or Outcome("allow", REASONS["allow"])
+
+    def _redeem_approval(self, req: DecideRequest, outcome: Outcome, now: datetime) -> tuple[Outcome, Optional[str]]:
+        esc = self.ledger.get_escalation(req.context.approval_id or "")
+        if esc is None or esc["status"] != "approved":
+            return Outcome("deny", REASONS["approval"], outcome.failed_axis, detail="approval is not in approved state"), None
+        if esc["fingerprint"] != digest(request_fingerprint(req)):
+            return Outcome("deny", REASONS["approval"], outcome.failed_axis, detail="approval was for a different request"), None
+        if now >= datetime.fromisoformat(esc["expires_at"]):
+            return Outcome("deny", REASONS["approval"], outcome.failed_axis, detail="approval expired"), None
+        if not self.ledger.transition_escalation(esc["escalation_id"], "approved", "used", used_by=req.principal.agent_instance):
+            return Outcome("deny", REASONS["approval"], outcome.failed_axis, detail="approval already used"), None
+        return Outcome("allow", REASONS["approved"], detail=f"escalation {esc['escalation_id']}"), esc["decided_by"]
+
+
+def _pk(period: str, now: datetime) -> str:
+    key = period_key(period, now)
+    return key if period == "total" else f"{period}:{key}"

@@ -1,0 +1,1232 @@
+From 2d4c97161ca31267efa14bf0058a6232bda9c1ad Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 9 Dec 2026 11:00:50 +0000
+Subject: [PATCH] Authorize every invoke through bulletproof-authz-broker (AAB)
+ when configured
+
+With AAB_URL set, REST and MCP invokes block on the AAB control plane's
+/v1/decide and run only on a decision signed by the pinned node key that
+echoes the exact call. Fail closed when AAB is unreachable; the outage is
+reported on recovery. The invoked agent receives its delegation chain in
+AAB_DELEGATION_CHAIN. Off by default: behaviour without AAB_URL is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_014YqKexuyeLT7UBwcWvqbDg
+---
+ .env.example               |  20 +++
+ CHANGELOG.md               |  20 +++
+ docs/ADMINISTRATOR.md      |  34 +++++
+ registry/capabilities.yaml |   3 +
+ requirements-dev.txt       | 163 ++++++++++++++++++++++
+ requirements.in            |   2 +
+ requirements.txt           | 157 +++++++++++++++++++++
+ src/adapters/mcp_bridge.py |   8 ++
+ src/agents.py              |  18 +++
+ src/authz.py               | 255 ++++++++++++++++++++++++++++++++++
+ src/invoker.py             |  15 +-
+ src/main.py                |  13 ++
+ tests/test_authz.py        | 276 +++++++++++++++++++++++++++++++++++++
+ 13 files changed, 982 insertions(+), 2 deletions(-)
+ create mode 100644 src/authz.py
+ create mode 100644 tests/test_authz.py
+
+diff --git a/.env.example b/.env.example
+index e00bdcd..202bf14 100644
+--- a/.env.example
++++ b/.env.example
+@@ -16,6 +16,26 @@ API_KEYS=
+ # header, which the gateway does not read.
+ ELEVATED_API_KEYS=
+ 
++# --- Authorization (bulletproof-authz-broker, AAB) ---
++# With AAB_URL set, every invoke (REST and MCP) is authorized by the AAB
++# control plane before it runs: the caller sends its principal in
++# X-AAB-Principal (and any delegation chain in X-AAB-Delegation), and the
++# gateway acts only on a decision signed by the pinned node key. Unreachable
++# AAB = invoke refused (fail closed). See docs/ADMINISTRATOR.md "Authorization".
++# AAB_URL=http://127.0.0.1:8440
++# The AAB node id (did:key) whose signature the gateway trusts. From AAB's
++# /.well-known/aab-node.json, verified out of band.
++# AAB_NODE_ID=did:key:z...
++# The gateway's PEP token for AAB (role: pep). Never passed to agents.
++# AAB_PEP_TOKEN=
++# AAB_TIMEOUT_S=1.0
++# Resource classification for invokes of agents with no `classification` in
++# the registry, and the reach AAB evaluates for gateway invokes.
++# AAB_A2A_CLASSIFICATION=internal
++# AAB_A2A_REACH=internal
++# 1 = refuse every invoke while AAB_URL is unset (no silent ungoverned mode).
++# AAB_REQUIRED=1
++
+ # --- Rate limiting ---
+ # Per-caller requests per minute. In-process, so it applies per worker.
+ RATE_LIMIT_RPM=60
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 13ccaf3..bb959a4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -5,6 +5,26 @@ All notable changes to `bulletproof-a2a-gateway` are recorded here. The project
+ `src/__init__.py` (`__version__`); `/health`, the A2A agent card and the MCP `serverInfo` all
+ report it.
+ 
++## Unreleased — AAB authorization (policy enforcement point)
++
++### Added
++
++- `src/authz.py`: with `AAB_URL` set, every invoke on REST and MCP is authorized by the
++  bulletproof-authz-broker control plane before it runs, on a decision signed by the pinned
++  node key and bound to the exact call; fail closed when AAB is unreachable, with the outage
++  reported on recovery. Callers send `X-AAB-Principal` / `X-AAB-Delegation`. The invoked
++  agent receives `AAB_DELEGATION_CHAIN`. `AAB_REQUIRED=1` refuses invokes while AAB is not
++  configured. Off by default: without `AAB_URL` behaviour is unchanged.
++- Registry entries accept an optional `classification`.
++- `tests/test_authz.py`, including a routing test that every invoking route is gated.
++
++### Changed
++
++- `AAB_PEP_TOKEN` is in `GATEWAY_SECRET_ENV` and never reaches an agent process.
++- `cryptography` (Ed25519 verification) added to `requirements.in`; `requirements.txt` and
++  `requirements-dev.txt` regenerated with the command in each file's header (adds
++  `cryptography`, `cffi`, `pycparser`; no other pin changed).
++
+ ## 1.2.16 — 2026-11-28 standalone compose install; opentelemetry-api 1.45.2
+ 
+ No change to the gateway's code. A compose file for a standalone install, one dependency
+diff --git a/docs/ADMINISTRATOR.md b/docs/ADMINISTRATOR.md
+index cf4e42b..f4443d4 100644
+--- a/docs/ADMINISTRATOR.md
++++ b/docs/ADMINISTRATOR.md
+@@ -74,6 +74,40 @@ credential, so it *is* authorization: a caller-supplied `X-Trust-Level` header i
+ and forging `X-Trust-Level: elevated` does not elevate anything. With `ELEVATED_API_KEYS`
+ empty, elevated agents are registered and discoverable but invocable by nobody.
+ 
++## Authorization (AAB)
++
++The API key says a caller may talk to the gateway; it does not say what an
++agent may do, on whose behalf. Set `AAB_URL`, `AAB_NODE_ID` and
++`AAB_PEP_TOKEN` and the gateway becomes a policy enforcement point for the
++[bulletproof-authz-broker](https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker)
++control plane (`src/authz.py`):
++
++- Every invoke, REST and MCP, blocks on `POST /v1/decide` for
++  `a2a.invoke:invoke` on `agent:<agent_id>` before a job is created. The
++  existing trust-level check still runs first.
++- Callers send `X-AAB-Principal` (base64url JSON: `agent_class`,
++  `agent_version`, `agent_instance`, `identity` with its proof) and, when
++  acting for another agent, `X-AAB-Delegation` (base64url JSON list of
++  `{agent_instance, decision_id}` links). No principal: `401`.
++- The gateway acts only on a decision whose Ed25519 signature verifies
++  against `AAB_NODE_ID` and which echoes this exact call (principal, chain,
++  action, resource, surface), unexpired. Anything else is denied. A decision
++  that carries obligations (a brokered credential) is denied: the gateway
++  will not hand a secret to an agent process.
++- `deny` and `escalate` answer `403` with the reason (and `escalation_id` to
++  retry with once a human approves). AAB unreachable: `503`, fail closed; the
++  outage is reported to AAB once it answers again.
++- On allow, the invoked agent receives `AAB_DELEGATION_CHAIN` (JSON): its
++  caller's chain plus this hop, so the agent's own calls are bounded by its
++  caller's authority. A value of that variable in the gateway's environment is
++  never passed on, and `AAB_PEP_TOKEN` is in `GATEWAY_SECRET_ENV`.
++- `AAB_REQUIRED=1` refuses every invoke while `AAB_URL` is unset.
++- A registry entry's optional `classification` is the resource classification
++  evaluated for invokes of that agent.
++
++`tests/test_authz.py` includes a routing test: every route must be classified
++as invoking or read-only, and no invoking route runs an agent on a deny.
++
+ ## Rate limiting
+ 
+ `src/rate_limiter.py` is an in-memory sliding-window limiter keyed by `caller_id`, sized by
+diff --git a/registry/capabilities.yaml b/registry/capabilities.yaml
+index c64146c..58eecba 100644
+--- a/registry/capabilities.yaml
++++ b/registry/capabilities.yaml
+@@ -35,6 +35,9 @@
+ #                        deliberately NOT on the public agent card: it reveals
+ #                        which agents can execute or write.
+ #   max_tokens           Advisory ceiling published in discovery responses.
++#   classification       Optional. With AAB authorization on (AAB_URL), the
++#                        data classification AAB evaluates for invokes of this
++#                        agent; defaults to AAB_A2A_CLASSIFICATION (internal).
+ #
+ # See docs/ADMINISTRATOR.md for the full schema and
+ # registry/capabilities.conductor.yaml for a larger registry.
+diff --git a/requirements-dev.txt b/requirements-dev.txt
+index 4b662c4..3d9ebaf 100644
+--- a/requirements-dev.txt
++++ b/requirements-dev.txt
+@@ -27,6 +27,110 @@ certifi==2026.10.23 \
+     #   -c requirements.txt
+     #   httpcore
+     #   httpx
++cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
++    --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
++    --hash=sha256:06c72bb76605a4b0cd0aad6930b69d4baf7dd5d806cfc409b824191099700e66 \
++    --hash=sha256:0beceaabe56af686895136a2de78db54ecd8e4046b236b8fd6d6cb61389e9bf2 \
++    --hash=sha256:154852545011f779917b11c78db2358d095da62a9a172b78ad0a583ee5adc0d0 \
++    --hash=sha256:194cffa889098ced9976c3fc6340305e43f6303657d298da55366907c05c22d6 \
++    --hash=sha256:19ee6127ee34de7d83ce3d371ebc5ed91addbdcc39f9ab15ce4eb35a4e534971 \
++    --hash=sha256:1a18a57b58cfb21fc28d72e876acf10eaed67a1ed96226f92af4df681d571c4c \
++    --hash=sha256:1aa5645c30469b09530c4ebca77ebf8f17618293c58f8549cb1a543a50236e7d \
++    --hash=sha256:1dea0e4d7d4f11f619fe8c1d76caf49e24405b4b5743c0e3be16a500ecd930c9 \
++    --hash=sha256:208f941bb9d18e768138677f0a6d2ce01f590df56043dda1df1535ac57c88517 \
++    --hash=sha256:210019b6c7cf07f081b4c54635c8cf744377001350e29cc0f81c4377b4797735 \
++    --hash=sha256:246fa40ce8645a614ff682e0b70f37134e460eaf93a775e0cbe3cca585a67a80 \
++    --hash=sha256:25792eac27877609e7bb06d42ff88278a6624fff2ba9bbb523c09616b117e80f \
++    --hash=sha256:27350daa11d4f10c540e6e89dada4c54feb7256ad03e9a4dc075ebad7ba360d1 \
++    --hash=sha256:28907ab9bfb6aa13184cfc17c6b8e1023c5ab6fd7076d8c20a35e59fe04f8f29 \
++    --hash=sha256:2ae64be792b8966f2c69538199728b290e34726562896df1e5dc8ffd8d8188e8 \
++    --hash=sha256:31348097ff5bbe827ccc41795d4dd099d9f0625e7def00ee653c137a490c2a6c \
++    --hash=sha256:3143d81e29e1e20a9ce10901ec369012947876596f75a222235965f2b7ae832e \
++    --hash=sha256:3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48 \
++    --hash=sha256:3311ed60d36f83378794e1009ac6258bafbf81f7888b4caa7b35a521e3f95813 \
++    --hash=sha256:334644fbac4eff73d985a17a91226df55d0f394160c4cfb880e084c8f7161cac \
++    --hash=sha256:34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632 \
++    --hash=sha256:363e05fa78e15116c3c32c210ee36884fd6b9afa6d440e47112c3bd511d64cb6 \
++    --hash=sha256:398aff33cee2767e3e781d2554c54bd0dff386bb437581e0d8011fde1a942ec1 \
++    --hash=sha256:3d22a20b1fb1632cc72c22f95f7b0d2961c3e1c235f245ba4c606c4771035659 \
++    --hash=sha256:42a494cee34437f05546455144f2b5d9ac09b1face62bcfce597d2e521066688 \
++    --hash=sha256:42e2f76b9455f5a9a844f770bf3e200ed3da0e15f5df3db9c31fe80b04b3d004 \
++    --hash=sha256:42f6930c31dc7f50732c9ae793c2786c7b6b044195967bbdde40bb9be81c4cc0 \
++    --hash=sha256:456a61fa52d579ebf9df2e9552ead5129855dbaff6c1e5a9b1bc408809bdc062 \
++    --hash=sha256:471cee653ae88de62096552e6d24ccb4a5adb8c8c9f10b5054d0122c15bf2779 \
++    --hash=sha256:49cbc70e6542d4ccccb936558d1064a8012541e78f821f955cff24e357776c94 \
++    --hash=sha256:4a7c934f7360e8cd64fe9efadcbd10c7c6364f531e432b9a4bf5ccbc9e0e8b50 \
++    --hash=sha256:4be96343e422f2dfcd12ab5c9f5aebe03f82f737c6bffeca6830b3875cb44aab \
++    --hash=sha256:4f42141fc14250de6dde5ee7ea4432be017252d91f19c5ad043c084cea629cac \
++    --hash=sha256:507a24c282e0f42f8ed737cf048572cbf580468da5555764a8331735e9c736b6 \
++    --hash=sha256:51b31d1c98274844cfd7838ce00bfc27c7423a4dc00fc0772fc3331c2cc90676 \
++    --hash=sha256:58acb8ab8e295e6c5ea12f888cbb13cf21511ef2a3303a23f4325c29d17fe5c1 \
++    --hash=sha256:5a59cc1c4442bc3d5c703bf720b51138d0bfc173618807c9ee2490a7541dd3d9 \
++    --hash=sha256:5bb4e7ea95dcd6a014a6fef62e62467d67d8e582326443f3d68e71d6320a9fcf \
++    --hash=sha256:5c58fe613dc5e5336357eff555824a314d8e43282600435c8d1cb6a7a2fedd13 \
++    --hash=sha256:5e7cecbaadb83884793e05828cee59b210b24583b9c7425d0ba6a754fe22eb4e \
++    --hash=sha256:616f097f2fe415bc92a247f02e11f634e1f9e9a83d327e3c915c15089c87869e \
++    --hash=sha256:63bbfd5ded17c4840ac07cd8f1c21ba9d9708141f840b324f422f41b207e3973 \
++    --hash=sha256:64faea20f4e2613363a1a9b9c7dd73058f3ecd00133a511e72ad7c511658f527 \
++    --hash=sha256:661c298b4821edebead0c91edd2b00374d67ad7c5a1f7a91d4442633b79d6a72 \
++    --hash=sha256:68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890 \
++    --hash=sha256:6a8dddef476fab96d066d578fc88526767b836ab5ab21754e1d5bf3879c31c7c \
++    --hash=sha256:6e192623c49c94421616a5778fba35cf0d5a8d000650c1967ef4448ee5cdd990 \
++    --hash=sha256:7225e4514edb64eb6740324353e0da0711954fd8d7da4576755b1c6e09b697cd \
++    --hash=sha256:75f80557d1389eddbd0de2681f6a390a0c5338c31ddaa821381c203fc3fd50d9 \
++    --hash=sha256:770de9db11e84213beec501cfcaa013b019820ca881e03344dea5844f7876d94 \
++    --hash=sha256:7750c6449dff7864bb9bb27ddfb0267756189201a3afc911d82b3caacd70dfc3 \
++    --hash=sha256:7bde5e4cc5c10140859842b9d383af292b22639a4dffb725314baf45968cef80 \
++    --hash=sha256:7ce713ace7c0e4520535b42b77eaa742c16dab813978064913e5a3cf82973b41 \
++    --hash=sha256:7da0c5eff80f0197f3b3d1232ec5a682a9325f4ae9016a78f5f5ca35f9ced1f5 \
++    --hash=sha256:7dbb61fe3a7699468030f71bbe5f8a0e326a151daa91beb11a6fc1f980c55e1c \
++    --hash=sha256:811bd1e21d32de12efca32393a0ab3f5133b54fce9bd44b8bd77ab07da14bf6a \
++    --hash=sha256:8ef53b2de9bcb9197d31854256575d59dbac0cba72ac627bb291ef5eceb74be4 \
++    --hash=sha256:937c0052c05a31ca1daf18de3158eed4dbfcb9cc107adbea227728d647be701e \
++    --hash=sha256:9d2055050ea716bd38b7f7f1579c275386646b4894c155a3e2f3cd62ed41b7c6 \
++    --hash=sha256:9f8d177621de5cb38ee3e731eda45d421db093ec0739f46a5594babda7987a98 \
++    --hash=sha256:a2d7755bef5a12ed488f4ef1f1b69ee9191d7396083b755a5d2295f6edb4768b \
++    --hash=sha256:a48d62ab9d6f4f98c983223a547af44be6ca3691074c31cecced6facd3ba2dc1 \
++    --hash=sha256:a4f00aa42f75d6e4595e8866e748cc1705adc0cddfeb2ca86d0d03993d63ba03 \
++    --hash=sha256:a6e721d4b0e45d5b65e87534470e67b18dcd092c83f68fba09f152b9cbc061af \
++    --hash=sha256:a730a083190634c65cca36ba5f489531576ebd79bcd5c8e172130f6453127231 \
++    --hash=sha256:a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2 \
++    --hash=sha256:aa9511c62d14da7aacc9b4bf51f3f697a621e83b2d6919008243c3aad168eea3 \
++    --hash=sha256:ab36d55f9ed2d067327667c2fea18dda018eb628dd6347aa01dda6cf1f5d3836 \
++    --hash=sha256:ad2c86c495b899d862ea0f4b42891b8713a3bd45dd4105c7fd51c2a72f39f3a5 \
++    --hash=sha256:aeae0e330c9f6acd681f647d46cefd30c29f93e3392882e792e82080c9691399 \
++    --hash=sha256:b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96 \
++    --hash=sha256:b5bdfd1c873d4e093aabc0ca84c4ca6dbc4f752afb5c86f146d9742580c9da2e \
++    --hash=sha256:baed1e86cc735622097354b9d1281406caf42ff42a886d29faa8e8d1630333be \
++    --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf \
++    --hash=sha256:c26608d2222fb1e94487e4a387d85f13eb55d5ed725cb25a0c589ac4ee60e7bc \
++    --hash=sha256:c7659f22557c5a0bc4855cd635f55edec690cc008a40768527762cb9fb263455 \
++    --hash=sha256:c8c69575568085ba0b1b10c0249d779a214aea6f6522e949a0fc9fb0fcb449d0 \
++    --hash=sha256:c8d2c9fd1f2d16f780d15127abb050d13d1a76c03a4bd87d7e4980e45e511e12 \
++    --hash=sha256:ca82be1a1d406ecfe1d25dc16cb33488e5a16bf4438c9fb590484ea29d92478b \
++    --hash=sha256:cc572dace3f60ef98d7b12ff411d20f5362feb31a0439eab0085bbfd349982d7 \
++    --hash=sha256:d18e5ac0f2f03f4f518d3e23db0f0cad7faa1da8620e9c09461d443bbf6e6692 \
++    --hash=sha256:d28630f5854ab07ab1fd4aba756de52326c82e6be15d414b12793f1975048b54 \
++    --hash=sha256:d9c275eaacd24aa73f94ffd6de08fc3f932424d8b6c376f4bed7cde376fe7bc3 \
++    --hash=sha256:da0e573f9f97159390c89d9f1a9e41908b66d408cc5b58d08cf3847d844c531b \
++    --hash=sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be \
++    --hash=sha256:dddad92b554513a31f272570678ba307fb9f618f05e3d4a5eacafff9eae03e1d \
++    --hash=sha256:df423d40ee8654634421812bc3b196da3f9bd7d32929da813f8394c4348a5358 \
++    --hash=sha256:df913725b79db7bcf03448f36b7bf8815363417d5b58deecf9305e3e30f0f21a \
++    --hash=sha256:e0bcb7e0f677f543555d2adff3bf19c05f66cdb4796e5ff602442ab2fe3c4ef7 \
++    --hash=sha256:e2d65b31f36619cda3999b78b2aa9632e76b78448e7a56fc4240824200e7c4fc \
++    --hash=sha256:e6e8cff14d6fb0be70a09c0bdc58096f501952d04624ebf867e0e56da2df8960 \
++    --hash=sha256:f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125 \
++    --hash=sha256:f24fb43132a4c6b4cb4eb029492919b2db645be6808d738f244fd146c03c32cb \
++    --hash=sha256:f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a \
++    --hash=sha256:f5cfbc5fe74540d335175b656c725d74d90e3730c626d92575eea35029d9afaa \
++    --hash=sha256:f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf \
++    --hash=sha256:f8ec5e643a9a937f64e1999eb9f75d072263751912dc5cd06d3c85f8f44be7c3 \
++    --hash=sha256:fb92203a88b3d3053034db775110081c49d28be6551923805e039924093761e4 \
++    --hash=sha256:fcd22650c908d7b7da162bbfaab594a1227a15d1643a98c68b122ac642fa2264
++    # via
++    #   -c requirements.txt
++    #   cryptography
+ click==8.5.0 \
+     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360 \
+     --hash=sha256:ba0d2089de75ea0310e2dde03160e6ca10009947fb95a182f9b54021bb272e34
+@@ -37,6 +141,59 @@ colorama==0.4.6 ; sys_platform == 'win32' \
+     --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \
+     --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+     # via pytest
++cryptography==46.0.7 \
++    --hash=sha256:04959522f938493042d595a736e7dbdff6eb6cc2339c11465b3ff89343b65f65 \
++    --hash=sha256:128c5edfe5e5938b86b03941e94fac9ee793a94452ad1365c9fc3f4f62216832 \
++    --hash=sha256:1d25aee46d0c6f1a501adcddb2d2fee4b979381346a78558ed13e50aa8a59067 \
++    --hash=sha256:24402210aa54baae71d99441d15bb5a1919c195398a87b563df84468160a65de \
++    --hash=sha256:258514877e15963bd43b558917bc9f54cf7cf866c38aa576ebf47a77ddbc43a4 \
++    --hash=sha256:35719dc79d4730d30f1c2b6474bd6acda36ae2dfae1e3c16f2051f215df33ce0 \
++    --hash=sha256:397655da831414d165029da9bc483bed2fe0e75dde6a1523ec2fe63f3c46046b \
++    --hash=sha256:3986ac1dee6def53797289999eabe84798ad7817f3e97779b5061a95b0ee4968 \
++    --hash=sha256:420b1e4109cc95f0e5700eed79908cef9268265c773d3a66f7af1eef53d409ef \
++    --hash=sha256:42a1e5f98abb6391717978baf9f90dc28a743b7d9be7f0751a6f56a75d14065b \
++    --hash=sha256:462ad5cb1c148a22b2e3bcc5ad52504dff325d17daf5df8d88c17dda1f75f2a4 \
++    --hash=sha256:506c4ff91eff4f82bdac7633318a526b1d1309fc07ca76a3ad182cb5b686d6d3 \
++    --hash=sha256:5ad9ef796328c5e3c4ceed237a183f5d41d21150f972455a9d926593a1dcb308 \
++    --hash=sha256:5d1c02a14ceb9148cc7816249f64f623fbfee39e8c03b3650d842ad3f34d637e \
++    --hash=sha256:5e51be372b26ef4ba3de3c167cd3d1022934bc838ae9eaad7e644986d2a3d163 \
++    --hash=sha256:60627cf07e0d9274338521205899337c5d18249db56865f943cbe753aa96f40f \
++    --hash=sha256:65814c60f8cc400c63131584e3e1fad01235edba2614b61fbfbfa954082db0ee \
++    --hash=sha256:73510b83623e080a2c35c62c15298096e2a5dc8d51c3b4e1740211839d0dea77 \
++    --hash=sha256:7bbc6ccf49d05ac8f7d7b5e2e2c33830d4fe2061def88210a126d130d7f71a85 \
++    --hash=sha256:80406c3065e2c55d7f49a9550fe0c49b3f12e5bfff5dedb727e319e1afb9bf99 \
++    --hash=sha256:84d4cced91f0f159a7ddacad249cc077e63195c36aac40b4150e7a57e84fffe7 \
++    --hash=sha256:8a469028a86f12eb7d2fe97162d0634026d92a21f3ae0ac87ed1c4a447886c83 \
++    --hash=sha256:91bbcb08347344f810cbe49065914fe048949648f6bd5c2519f34619142bbe85 \
++    --hash=sha256:935ce7e3cfdb53e3536119a542b839bb94ec1ad081013e9ab9b7cfd478b05006 \
++    --hash=sha256:9694078c5d44c157ef3162e3bf3946510b857df5a3955458381d1c7cfc143ddb \
++    --hash=sha256:a1529d614f44b863a7b480c6d000fe93b59acee9c82ffa027cfadc77521a9f5e \
++    --hash=sha256:abad9dac36cbf55de6eb49badd4016806b3165d396f64925bf2999bcb67837ba \
++    --hash=sha256:b36a4695e29fe69215d75960b22577197aca3f7a25b9cf9d165dcfe9d80bc325 \
++    --hash=sha256:b7b412817be92117ec5ed95f880defe9cf18a832e8cafacf0a22337dc1981b4d \
++    --hash=sha256:c5b1ccd1239f48b7151a65bc6dd54bcfcc15e028c8ac126d3fada09db0e07ef1 \
++    --hash=sha256:cbd5fb06b62bd0721e1170273d3f4d5a277044c47ca27ee257025146c34cbdd1 \
++    --hash=sha256:cdf1a610ef82abb396451862739e3fc93b071c844399e15b90726ef7470eeaf2 \
++    --hash=sha256:cdfbe22376065ffcf8be74dc9a909f032df19bc58a699456a21712d6e5eabfd0 \
++    --hash=sha256:d02c738dacda7dc2a74d1b2b3177042009d5cab7c7079db74afc19e56ca1b455 \
++    --hash=sha256:d151173275e1728cf7839aaa80c34fe550c04ddb27b34f48c232193df8db5842 \
++    --hash=sha256:d23c8ca48e44ee015cd0a54aeccdf9f09004eba9fc96f38c911011d9ff1bd457 \
++    --hash=sha256:d3b99c535a9de0adced13d159c5a9cf65c325601aa30f4be08afd680643e9c15 \
++    --hash=sha256:d5f7520159cd9c2154eb61eb67548ca05c5774d39e9c2c4339fd793fe7d097b2 \
++    --hash=sha256:db0f493b9181c7820c8134437eb8b0b4792085d37dbb24da050476ccb664e59c \
++    --hash=sha256:e06acf3c99be55aa3b516397fe42f5855597f430add9c17fa46bf2e0fb34c9bb \
++    --hash=sha256:e4cfd68c5f3e0bfdad0d38e023239b96a2fe84146481852dffbcca442c245aa5 \
++    --hash=sha256:ea42cbe97209df307fdc3b155f1b6fa2577c0defa8f1f7d3be7d31d189108ad4 \
++    --hash=sha256:ebd6daf519b9f189f85c479427bbd6e9c9037862cf8fe89ee35503bd209ed902 \
++    --hash=sha256:f247c8c1a1fb45e12586afbb436ef21ff1e80670b2861a90353d9b025583d246 \
++    --hash=sha256:fbfd0e5f273877695cb93baf14b185f4878128b250cc9f8e617ea0c025dfb022 \
++    --hash=sha256:fc9ab8856ae6cf7c9358430e49b368f3108f050031442eaeb6b9d87e4dcf4e4f \
++    --hash=sha256:fcd8eac50d9138c1d7fc53a653ba60a2bee81a505f9f8850b6b2888555a45d0e \
++    --hash=sha256:fdd1736fed309b4300346f88f74cd120c27c56852c3838cab416e7a166f67298 \
++    --hash=sha256:ffca7aa1d00cf7d6469b988c581598f2259e46215e0140af408966a24cf086ce
++    # via
++    #   -c requirements.txt
++    #   -r requirements.in
+ fastapi==0.162.0 \
+     --hash=sha256:3785963de305dd09912426cb81f2d230fce98ab3521cdfe97265c8d14983128c \
+     --hash=sha256:6a22c1e2e6e32e0633ee7e170f00009a29b8228b16feb219ee42f32fd8d88a8f
+@@ -209,6 +366,12 @@ pluggy==1.7.0 \
+     --hash=sha256:7dd7b0d8832ba3cb632c306926ded123429211b83641b35dc5c41ad2d34f9bec \
+     --hash=sha256:d1eaa46ebb595891b860ab086b4d09c8588af65ebd4361b8e8f4bb8920b90ba8
+     # via pytest
++pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy' \
++    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
++    --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
++    # via
++    #   -c requirements.txt
++    #   cffi
+ pydantic==2.14.1 \
+     --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454 \
+     --hash=sha256:94f478203dd03404682a1ada216965651dd74b1d2d5ffd62e00e0837caab5c26
+diff --git a/requirements.in b/requirements.in
+index f3b9cb5..d442ee2 100644
+--- a/requirements.in
++++ b/requirements.in
+@@ -9,3 +9,5 @@ uvicorn[standard]>=0.30,<1.0
+ pydantic>=2.7,<3.0
+ httpx>=0.27,<1.0
+ pyyaml>=6.0,<7.0
++# Ed25519 verification of AAB decisions (src/authz.py).
++cryptography>=43.0,<47.0
+diff --git a/requirements.txt b/requirements.txt
+index 0765f0b..c44a97c 100644
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -21,10 +21,163 @@ certifi==2026.10.23 \
+     # via
+     #   httpcore
+     #   httpx
++cffi==2.1.1 ; platform_python_implementation != 'PyPy' \
++    --hash=sha256:046bfc24911b37851ee1b51aab8bffe713d89c68c6a057b09484ce9fd5f69b4e \
++    --hash=sha256:06c72bb76605a4b0cd0aad6930b69d4baf7dd5d806cfc409b824191099700e66 \
++    --hash=sha256:0beceaabe56af686895136a2de78db54ecd8e4046b236b8fd6d6cb61389e9bf2 \
++    --hash=sha256:154852545011f779917b11c78db2358d095da62a9a172b78ad0a583ee5adc0d0 \
++    --hash=sha256:194cffa889098ced9976c3fc6340305e43f6303657d298da55366907c05c22d6 \
++    --hash=sha256:19ee6127ee34de7d83ce3d371ebc5ed91addbdcc39f9ab15ce4eb35a4e534971 \
++    --hash=sha256:1a18a57b58cfb21fc28d72e876acf10eaed67a1ed96226f92af4df681d571c4c \
++    --hash=sha256:1aa5645c30469b09530c4ebca77ebf8f17618293c58f8549cb1a543a50236e7d \
++    --hash=sha256:1dea0e4d7d4f11f619fe8c1d76caf49e24405b4b5743c0e3be16a500ecd930c9 \
++    --hash=sha256:208f941bb9d18e768138677f0a6d2ce01f590df56043dda1df1535ac57c88517 \
++    --hash=sha256:210019b6c7cf07f081b4c54635c8cf744377001350e29cc0f81c4377b4797735 \
++    --hash=sha256:246fa40ce8645a614ff682e0b70f37134e460eaf93a775e0cbe3cca585a67a80 \
++    --hash=sha256:25792eac27877609e7bb06d42ff88278a6624fff2ba9bbb523c09616b117e80f \
++    --hash=sha256:27350daa11d4f10c540e6e89dada4c54feb7256ad03e9a4dc075ebad7ba360d1 \
++    --hash=sha256:28907ab9bfb6aa13184cfc17c6b8e1023c5ab6fd7076d8c20a35e59fe04f8f29 \
++    --hash=sha256:2ae64be792b8966f2c69538199728b290e34726562896df1e5dc8ffd8d8188e8 \
++    --hash=sha256:31348097ff5bbe827ccc41795d4dd099d9f0625e7def00ee653c137a490c2a6c \
++    --hash=sha256:3143d81e29e1e20a9ce10901ec369012947876596f75a222235965f2b7ae832e \
++    --hash=sha256:3222ba5d678f80a030e6afbcc33dc1ae5cb45facabb61cee2c7016b8432fde48 \
++    --hash=sha256:3311ed60d36f83378794e1009ac6258bafbf81f7888b4caa7b35a521e3f95813 \
++    --hash=sha256:334644fbac4eff73d985a17a91226df55d0f394160c4cfb880e084c8f7161cac \
++    --hash=sha256:34e261f78cb6ceaaa36f42f2613f4380d94d9c759a9c73c769ee6e0247364632 \
++    --hash=sha256:363e05fa78e15116c3c32c210ee36884fd6b9afa6d440e47112c3bd511d64cb6 \
++    --hash=sha256:398aff33cee2767e3e781d2554c54bd0dff386bb437581e0d8011fde1a942ec1 \
++    --hash=sha256:3d22a20b1fb1632cc72c22f95f7b0d2961c3e1c235f245ba4c606c4771035659 \
++    --hash=sha256:42a494cee34437f05546455144f2b5d9ac09b1face62bcfce597d2e521066688 \
++    --hash=sha256:42e2f76b9455f5a9a844f770bf3e200ed3da0e15f5df3db9c31fe80b04b3d004 \
++    --hash=sha256:42f6930c31dc7f50732c9ae793c2786c7b6b044195967bbdde40bb9be81c4cc0 \
++    --hash=sha256:456a61fa52d579ebf9df2e9552ead5129855dbaff6c1e5a9b1bc408809bdc062 \
++    --hash=sha256:471cee653ae88de62096552e6d24ccb4a5adb8c8c9f10b5054d0122c15bf2779 \
++    --hash=sha256:49cbc70e6542d4ccccb936558d1064a8012541e78f821f955cff24e357776c94 \
++    --hash=sha256:4a7c934f7360e8cd64fe9efadcbd10c7c6364f531e432b9a4bf5ccbc9e0e8b50 \
++    --hash=sha256:4be96343e422f2dfcd12ab5c9f5aebe03f82f737c6bffeca6830b3875cb44aab \
++    --hash=sha256:4f42141fc14250de6dde5ee7ea4432be017252d91f19c5ad043c084cea629cac \
++    --hash=sha256:507a24c282e0f42f8ed737cf048572cbf580468da5555764a8331735e9c736b6 \
++    --hash=sha256:51b31d1c98274844cfd7838ce00bfc27c7423a4dc00fc0772fc3331c2cc90676 \
++    --hash=sha256:58acb8ab8e295e6c5ea12f888cbb13cf21511ef2a3303a23f4325c29d17fe5c1 \
++    --hash=sha256:5a59cc1c4442bc3d5c703bf720b51138d0bfc173618807c9ee2490a7541dd3d9 \
++    --hash=sha256:5bb4e7ea95dcd6a014a6fef62e62467d67d8e582326443f3d68e71d6320a9fcf \
++    --hash=sha256:5c58fe613dc5e5336357eff555824a314d8e43282600435c8d1cb6a7a2fedd13 \
++    --hash=sha256:5e7cecbaadb83884793e05828cee59b210b24583b9c7425d0ba6a754fe22eb4e \
++    --hash=sha256:616f097f2fe415bc92a247f02e11f634e1f9e9a83d327e3c915c15089c87869e \
++    --hash=sha256:63bbfd5ded17c4840ac07cd8f1c21ba9d9708141f840b324f422f41b207e3973 \
++    --hash=sha256:64faea20f4e2613363a1a9b9c7dd73058f3ecd00133a511e72ad7c511658f527 \
++    --hash=sha256:661c298b4821edebead0c91edd2b00374d67ad7c5a1f7a91d4442633b79d6a72 \
++    --hash=sha256:68e62fe11f30d5ca8289242866f0a5291402d8529ca2178ab8afc5c9694ae890 \
++    --hash=sha256:6a8dddef476fab96d066d578fc88526767b836ab5ab21754e1d5bf3879c31c7c \
++    --hash=sha256:6e192623c49c94421616a5778fba35cf0d5a8d000650c1967ef4448ee5cdd990 \
++    --hash=sha256:7225e4514edb64eb6740324353e0da0711954fd8d7da4576755b1c6e09b697cd \
++    --hash=sha256:75f80557d1389eddbd0de2681f6a390a0c5338c31ddaa821381c203fc3fd50d9 \
++    --hash=sha256:770de9db11e84213beec501cfcaa013b019820ca881e03344dea5844f7876d94 \
++    --hash=sha256:7750c6449dff7864bb9bb27ddfb0267756189201a3afc911d82b3caacd70dfc3 \
++    --hash=sha256:7bde5e4cc5c10140859842b9d383af292b22639a4dffb725314baf45968cef80 \
++    --hash=sha256:7ce713ace7c0e4520535b42b77eaa742c16dab813978064913e5a3cf82973b41 \
++    --hash=sha256:7da0c5eff80f0197f3b3d1232ec5a682a9325f4ae9016a78f5f5ca35f9ced1f5 \
++    --hash=sha256:7dbb61fe3a7699468030f71bbe5f8a0e326a151daa91beb11a6fc1f980c55e1c \
++    --hash=sha256:811bd1e21d32de12efca32393a0ab3f5133b54fce9bd44b8bd77ab07da14bf6a \
++    --hash=sha256:8ef53b2de9bcb9197d31854256575d59dbac0cba72ac627bb291ef5eceb74be4 \
++    --hash=sha256:937c0052c05a31ca1daf18de3158eed4dbfcb9cc107adbea227728d647be701e \
++    --hash=sha256:9d2055050ea716bd38b7f7f1579c275386646b4894c155a3e2f3cd62ed41b7c6 \
++    --hash=sha256:9f8d177621de5cb38ee3e731eda45d421db093ec0739f46a5594babda7987a98 \
++    --hash=sha256:a2d7755bef5a12ed488f4ef1f1b69ee9191d7396083b755a5d2295f6edb4768b \
++    --hash=sha256:a48d62ab9d6f4f98c983223a547af44be6ca3691074c31cecced6facd3ba2dc1 \
++    --hash=sha256:a4f00aa42f75d6e4595e8866e748cc1705adc0cddfeb2ca86d0d03993d63ba03 \
++    --hash=sha256:a6e721d4b0e45d5b65e87534470e67b18dcd092c83f68fba09f152b9cbc061af \
++    --hash=sha256:a730a083190634c65cca36ba5f489531576ebd79bcd5c8e172130f6453127231 \
++    --hash=sha256:a931079504ecc49efed7744c476a5c343a92fabf66dec2db95edb1b2fdc770e2 \
++    --hash=sha256:aa9511c62d14da7aacc9b4bf51f3f697a621e83b2d6919008243c3aad168eea3 \
++    --hash=sha256:ab36d55f9ed2d067327667c2fea18dda018eb628dd6347aa01dda6cf1f5d3836 \
++    --hash=sha256:ad2c86c495b899d862ea0f4b42891b8713a3bd45dd4105c7fd51c2a72f39f3a5 \
++    --hash=sha256:aeae0e330c9f6acd681f647d46cefd30c29f93e3392882e792e82080c9691399 \
++    --hash=sha256:b0431303acaea1089ad4b3e9ce4e6518193def1118d4073ca848635ee4ea2e96 \
++    --hash=sha256:b5bdfd1c873d4e093aabc0ca84c4ca6dbc4f752afb5c86f146d9742580c9da2e \
++    --hash=sha256:baed1e86cc735622097354b9d1281406caf42ff42a886d29faa8e8d1630333be \
++    --hash=sha256:c1453022f490d2459a11819d83ad1d586e9ff65a12ac3e705ffebd46d3685dcf \
++    --hash=sha256:c26608d2222fb1e94487e4a387d85f13eb55d5ed725cb25a0c589ac4ee60e7bc \
++    --hash=sha256:c7659f22557c5a0bc4855cd635f55edec690cc008a40768527762cb9fb263455 \
++    --hash=sha256:c8c69575568085ba0b1b10c0249d779a214aea6f6522e949a0fc9fb0fcb449d0 \
++    --hash=sha256:c8d2c9fd1f2d16f780d15127abb050d13d1a76c03a4bd87d7e4980e45e511e12 \
++    --hash=sha256:ca82be1a1d406ecfe1d25dc16cb33488e5a16bf4438c9fb590484ea29d92478b \
++    --hash=sha256:cc572dace3f60ef98d7b12ff411d20f5362feb31a0439eab0085bbfd349982d7 \
++    --hash=sha256:d18e5ac0f2f03f4f518d3e23db0f0cad7faa1da8620e9c09461d443bbf6e6692 \
++    --hash=sha256:d28630f5854ab07ab1fd4aba756de52326c82e6be15d414b12793f1975048b54 \
++    --hash=sha256:d9c275eaacd24aa73f94ffd6de08fc3f932424d8b6c376f4bed7cde376fe7bc3 \
++    --hash=sha256:da0e573f9f97159390c89d9f1a9e41908b66d408cc5b58d08cf3847d844c531b \
++    --hash=sha256:dd31f52ea1086513bb9df30f8fcee9b8918323ae067a3d5b78bc826a000712be \
++    --hash=sha256:dddad92b554513a31f272570678ba307fb9f618f05e3d4a5eacafff9eae03e1d \
++    --hash=sha256:df423d40ee8654634421812bc3b196da3f9bd7d32929da813f8394c4348a5358 \
++    --hash=sha256:df913725b79db7bcf03448f36b7bf8815363417d5b58deecf9305e3e30f0f21a \
++    --hash=sha256:e0bcb7e0f677f543555d2adff3bf19c05f66cdb4796e5ff602442ab2fe3c4ef7 \
++    --hash=sha256:e2d65b31f36619cda3999b78b2aa9632e76b78448e7a56fc4240824200e7c4fc \
++    --hash=sha256:e6e8cff14d6fb0be70a09c0bdc58096f501952d04624ebf867e0e56da2df8960 \
++    --hash=sha256:f16c709686a78c727bbbf059f92b0bf41c6fc60deec706d2dc19f529175a6125 \
++    --hash=sha256:f24fb43132a4c6b4cb4eb029492919b2db645be6808d738f244fd146c03c32cb \
++    --hash=sha256:f53e442b08449d42821fa4a4fba000095af9f62742a500f978a9f557ec44339a \
++    --hash=sha256:f5cfbc5fe74540d335175b656c725d74d90e3730c626d92575eea35029d9afaa \
++    --hash=sha256:f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf \
++    --hash=sha256:f8ec5e643a9a937f64e1999eb9f75d072263751912dc5cd06d3c85f8f44be7c3 \
++    --hash=sha256:fb92203a88b3d3053034db775110081c49d28be6551923805e039924093761e4 \
++    --hash=sha256:fcd22650c908d7b7da162bbfaab594a1227a15d1643a98c68b122ac642fa2264
++    # via cryptography
+ click==8.5.0 \
+     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360 \
+     --hash=sha256:ba0d2089de75ea0310e2dde03160e6ca10009947fb95a182f9b54021bb272e34
+     # via uvicorn
++cryptography==46.0.7 \
++    --hash=sha256:04959522f938493042d595a736e7dbdff6eb6cc2339c11465b3ff89343b65f65 \
++    --hash=sha256:128c5edfe5e5938b86b03941e94fac9ee793a94452ad1365c9fc3f4f62216832 \
++    --hash=sha256:1d25aee46d0c6f1a501adcddb2d2fee4b979381346a78558ed13e50aa8a59067 \
++    --hash=sha256:24402210aa54baae71d99441d15bb5a1919c195398a87b563df84468160a65de \
++    --hash=sha256:258514877e15963bd43b558917bc9f54cf7cf866c38aa576ebf47a77ddbc43a4 \
++    --hash=sha256:35719dc79d4730d30f1c2b6474bd6acda36ae2dfae1e3c16f2051f215df33ce0 \
++    --hash=sha256:397655da831414d165029da9bc483bed2fe0e75dde6a1523ec2fe63f3c46046b \
++    --hash=sha256:3986ac1dee6def53797289999eabe84798ad7817f3e97779b5061a95b0ee4968 \
++    --hash=sha256:420b1e4109cc95f0e5700eed79908cef9268265c773d3a66f7af1eef53d409ef \
++    --hash=sha256:42a1e5f98abb6391717978baf9f90dc28a743b7d9be7f0751a6f56a75d14065b \
++    --hash=sha256:462ad5cb1c148a22b2e3bcc5ad52504dff325d17daf5df8d88c17dda1f75f2a4 \
++    --hash=sha256:506c4ff91eff4f82bdac7633318a526b1d1309fc07ca76a3ad182cb5b686d6d3 \
++    --hash=sha256:5ad9ef796328c5e3c4ceed237a183f5d41d21150f972455a9d926593a1dcb308 \
++    --hash=sha256:5d1c02a14ceb9148cc7816249f64f623fbfee39e8c03b3650d842ad3f34d637e \
++    --hash=sha256:5e51be372b26ef4ba3de3c167cd3d1022934bc838ae9eaad7e644986d2a3d163 \
++    --hash=sha256:60627cf07e0d9274338521205899337c5d18249db56865f943cbe753aa96f40f \
++    --hash=sha256:65814c60f8cc400c63131584e3e1fad01235edba2614b61fbfbfa954082db0ee \
++    --hash=sha256:73510b83623e080a2c35c62c15298096e2a5dc8d51c3b4e1740211839d0dea77 \
++    --hash=sha256:7bbc6ccf49d05ac8f7d7b5e2e2c33830d4fe2061def88210a126d130d7f71a85 \
++    --hash=sha256:80406c3065e2c55d7f49a9550fe0c49b3f12e5bfff5dedb727e319e1afb9bf99 \
++    --hash=sha256:84d4cced91f0f159a7ddacad249cc077e63195c36aac40b4150e7a57e84fffe7 \
++    --hash=sha256:8a469028a86f12eb7d2fe97162d0634026d92a21f3ae0ac87ed1c4a447886c83 \
++    --hash=sha256:91bbcb08347344f810cbe49065914fe048949648f6bd5c2519f34619142bbe85 \
++    --hash=sha256:935ce7e3cfdb53e3536119a542b839bb94ec1ad081013e9ab9b7cfd478b05006 \
++    --hash=sha256:9694078c5d44c157ef3162e3bf3946510b857df5a3955458381d1c7cfc143ddb \
++    --hash=sha256:a1529d614f44b863a7b480c6d000fe93b59acee9c82ffa027cfadc77521a9f5e \
++    --hash=sha256:abad9dac36cbf55de6eb49badd4016806b3165d396f64925bf2999bcb67837ba \
++    --hash=sha256:b36a4695e29fe69215d75960b22577197aca3f7a25b9cf9d165dcfe9d80bc325 \
++    --hash=sha256:b7b412817be92117ec5ed95f880defe9cf18a832e8cafacf0a22337dc1981b4d \
++    --hash=sha256:c5b1ccd1239f48b7151a65bc6dd54bcfcc15e028c8ac126d3fada09db0e07ef1 \
++    --hash=sha256:cbd5fb06b62bd0721e1170273d3f4d5a277044c47ca27ee257025146c34cbdd1 \
++    --hash=sha256:cdf1a610ef82abb396451862739e3fc93b071c844399e15b90726ef7470eeaf2 \
++    --hash=sha256:cdfbe22376065ffcf8be74dc9a909f032df19bc58a699456a21712d6e5eabfd0 \
++    --hash=sha256:d02c738dacda7dc2a74d1b2b3177042009d5cab7c7079db74afc19e56ca1b455 \
++    --hash=sha256:d151173275e1728cf7839aaa80c34fe550c04ddb27b34f48c232193df8db5842 \
++    --hash=sha256:d23c8ca48e44ee015cd0a54aeccdf9f09004eba9fc96f38c911011d9ff1bd457 \
++    --hash=sha256:d3b99c535a9de0adced13d159c5a9cf65c325601aa30f4be08afd680643e9c15 \
++    --hash=sha256:d5f7520159cd9c2154eb61eb67548ca05c5774d39e9c2c4339fd793fe7d097b2 \
++    --hash=sha256:db0f493b9181c7820c8134437eb8b0b4792085d37dbb24da050476ccb664e59c \
++    --hash=sha256:e06acf3c99be55aa3b516397fe42f5855597f430add9c17fa46bf2e0fb34c9bb \
++    --hash=sha256:e4cfd68c5f3e0bfdad0d38e023239b96a2fe84146481852dffbcca442c245aa5 \
++    --hash=sha256:ea42cbe97209df307fdc3b155f1b6fa2577c0defa8f1f7d3be7d31d189108ad4 \
++    --hash=sha256:ebd6daf519b9f189f85c479427bbd6e9c9037862cf8fe89ee35503bd209ed902 \
++    --hash=sha256:f247c8c1a1fb45e12586afbb436ef21ff1e80670b2861a90353d9b025583d246 \
++    --hash=sha256:fbfd0e5f273877695cb93baf14b185f4878128b250cc9f8e617ea0c025dfb022 \
++    --hash=sha256:fc9ab8856ae6cf7c9358430e49b368f3108f050031442eaeb6b9d87e4dcf4e4f \
++    --hash=sha256:fcd8eac50d9138c1d7fc53a653ba60a2bee81a505f9f8850b6b2888555a45d0e \
++    --hash=sha256:fdd1736fed309b4300346f88f74cd120c27c56852c3838cab416e7a166f67298 \
++    --hash=sha256:ffca7aa1d00cf7d6469b988c581598f2259e46215e0140af408966a24cf086ce
++    # via -r requirements.in
+ fastapi==0.162.0 \
+     --hash=sha256:3785963de305dd09912426cb81f2d230fce98ab3521cdfe97265c8d14983128c \
+     --hash=sha256:6a22c1e2e6e32e0633ee7e170f00009a29b8228b16feb219ee42f32fd8d88a8f
+@@ -173,6 +326,10 @@ opentelemetry-api==1.45.2 \
+     --hash=sha256:2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34 \
+     --hash=sha256:d7b0008e21e5fd61cbe7a7f34ca3b6905a78ab677d9bc395e299359c75cda6b4
+     # via fastapi
++pycparser==3.12 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy' \
++    --hash=sha256:a076f3f489b39b43ed13563a1dafe42447445bec2e294154ec5c57fcdda4c85e \
++    --hash=sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6
++    # via cffi
+ pydantic==2.14.1 \
+     --hash=sha256:9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454 \
+     --hash=sha256:94f478203dd03404682a1ada216965651dd74b1d2d5ffd62e00e0837caab5c26
+diff --git a/src/adapters/mcp_bridge.py b/src/adapters/mcp_bridge.py
+index 8b2e6a6..cf0db67 100644
+--- a/src/adapters/mcp_bridge.py
++++ b/src/adapters/mcp_bridge.py
+@@ -32,6 +32,7 @@ from .. import __version__
+ from ..agents import AgentSpec, get_agent, list_agents
+ from ..audit import close_trail, emit_audit_event
+ from ..auth import require_api_key, is_elevated_key
++from .. import authz
+ from ..invoker import checked_result, invoke_agent
+ from ..log_safety import get_logger
+ from ..rate_limiter import rate_limiter
+@@ -264,6 +265,13 @@ async def mcp_endpoint(
+         except HTTPException as exc:
+             return _jsonrpc_error(req_id, -32429, exc.detail)
+ 
++        # Authorization through AAB, exactly as on the REST path (src/authz.py).
++        try:
++            child_chain = await authz.authorize_invoke(request.headers, agent_id, agent.classification)
++        except authz.AuthzDenied as exc:
++            return _jsonrpc_error(req_id, -32603, f"not authorized: {exc.body.get('reason')}", exc.body)
++        authz.current_child_chain.set(child_chain)
++
+         # Audit + invoke (synchronous over MCP)
+         job_id = uuid.uuid4().hex
+         await emit_audit_event(
+diff --git a/src/agents.py b/src/agents.py
+index 803f33d..0c28b08 100644
+--- a/src/agents.py
++++ b/src/agents.py
+@@ -39,6 +39,9 @@ class AgentSpec:
+     max_tokens: int = 16384
+     externally_callable: bool = True
+     trust_level: str = "standard"  # standard | elevated
++    # Data classification of what this agent handles; the resource
++    # classification AAB evaluates for invokes of it (src/authz.py).
++    classification: Optional[str] = None
+ 
+ 
+ def _registry_path() -> Path:
+@@ -132,6 +135,20 @@ def _parse_externally_callable(entry: dict, path: Path) -> bool:
+     return value
+ 
+ 
++def _parse_classification(entry: dict, path: Path) -> Optional[str]:
++    """Read one entry's optional ``classification``: a plain lower-case label."""
++    agent_id = entry.get("agent_id", "<missing agent_id>")
++    value = entry.get("classification")
++    if value is None:
++        return None
++    if not isinstance(value, str) or not value or len(value) > 64 or value != value.strip().lower():
++        raise ValueError(
++            f"agent '{agent_id}' in {path} has classification {value!r}; it must be a "
++            "lower-case label from the AAB policy's classification_levels."
++        )
++    return value
++
++
+ def _load_yaml_registry() -> Dict[str, AgentSpec]:
+     path = _registry_path()
+     if not path.exists():
+@@ -154,6 +171,7 @@ def _load_yaml_registry() -> Dict[str, AgentSpec]:
+             max_tokens=int(entry.get("max_tokens", 16384)),
+             externally_callable=True,
+             trust_level=_parse_trust_level(entry, path),
++            classification=_parse_classification(entry, path),
+         )
+         registry[spec.agent_id] = spec
+     logger.info("Loaded %d agents from %s", len(registry), path)
+diff --git a/src/authz.py b/src/authz.py
+new file mode 100644
+index 0000000..0d3047c
+--- /dev/null
++++ b/src/authz.py
+@@ -0,0 +1,255 @@
++"""Authorization of every invoke through bulletproof-authz-broker (AAB).
++
++The API key proves a caller may talk to the gateway. It does not say what an
++agent may do, on whose behalf. With ``AAB_URL`` set, the gateway is a policy
++enforcement point (PEP) for the AAB control plane: every invoke, on REST and
++MCP alike, blocks on ``POST /v1/decide`` before it runs, and the gateway acts
++only on a decision whose Ed25519 signature verifies against the pinned node
++key (``AAB_NODE_ID``) and which echoes exactly the call being made.
++
++Caller contract (two request headers):
++
++``X-AAB-Principal``   base64url(JSON) of the calling agent's principal:
++                      agent_class, agent_version, agent_instance and its
++                      identity (scheme, subject, proof) — see the AAB spec.
++``X-AAB-Delegation``  optional base64url(JSON) list of delegation links,
++                      when the caller acts on behalf of another agent.
++
++The request decided is ``a2a.invoke:invoke`` on ``agent:<agent_id>``, with
++the agent's registry ``classification`` (default ``AAB_A2A_CLASSIFICATION``,
++``internal``) and reach ``AAB_A2A_REACH`` (``internal``).
++
++Outcomes: allow -> the invoke runs, and the invoked agent receives the
++extended delegation chain in ``AAB_DELEGATION_CHAIN`` so ITS calls are
++bounded by its caller's authority; deny -> 403; escalate -> 403 carrying the
++escalation id (retry with the approval once a human approves); AAB
++unreachable or a decision that fails verification -> 503/403, fail closed.
++An outage is reported to AAB once it is reachable again.
++
++``AAB_REQUIRED=1`` refuses every invoke while ``AAB_URL`` is unset, so a
++deployment cannot silently run without the control plane.
++"""
++
++from __future__ import annotations
++
++import base64
++import contextvars
++import json
++import os
++from datetime import datetime, timezone
++from typing import Any, Mapping, Optional
++
++import httpx
++from cryptography.exceptions import InvalidSignature
++from cryptography.hazmat.primitives.asymmetric import ed25519
++
++from .log_safety import get_logger
++
++logger = get_logger(__name__)
++
++PRINCIPAL_HEADER = "x-aab-principal"
++DELEGATION_HEADER = "x-aab-delegation"
++CHAIN_ENV = "AAB_DELEGATION_CHAIN"
++_MAX_HEADER = 48_000
++_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
++
++#: Chain handed to the agent process this invoke starts (read by invoker.child_env).
++current_child_chain: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("aab_child_chain", default=None)
++
++
++class AuthzDenied(Exception):
++    """The invoke must not run. ``status`` and ``body`` go back to the caller."""
++
++    def __init__(self, status: int, body: dict) -> None:
++        super().__init__(body.get("reason", "denied"))
++        self.status = status
++        self.body = body
++
++
++def enabled() -> bool:
++    return bool(os.environ.get("AAB_URL", "").strip())
++
++
++def required() -> bool:
++    return os.environ.get("AAB_REQUIRED", "").strip() == "1"
++
++
++# --- verification -------------------------------------------------------------
++
++def _b58decode(text: str) -> bytes:
++    n = 0
++    for ch in text:
++        i = _B58.find(ch)
++        if i < 0:
++            raise ValueError("invalid base58")
++        n = n * 58 + i
++    body = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
++    return b"\0" * (len(text) - len(text.lstrip("1"))) + body
++
++
++def node_public_key(node_id: str) -> ed25519.Ed25519PublicKey:
++    """The Ed25519 key a ``did:key`` node id names."""
++    if not node_id.startswith("did:key:z"):
++        raise ValueError("AAB_NODE_ID must be a did:key")
++    raw = _b58decode(node_id[len("did:key:z"):])
++    if len(raw) != 34 or raw[:2] != b"\xed\x01":
++        raise ValueError("AAB_NODE_ID is not an Ed25519 did:key")
++    return ed25519.Ed25519PublicKey.from_public_bytes(raw[2:])
++
++
++def _canonical(value: Any) -> bytes:
++    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
++
++
++def _signature_ok(decision: dict, node_id: str) -> bool:
++    sig = decision.get("signature")
++    if not isinstance(sig, str) or not sig.startswith("ed25519:"):
++        return False
++    try:
++        raw = base64.urlsafe_b64decode(sig[8:] + "=" * (-len(sig[8:]) % 4))
++        body = {k: v for k, v in decision.items() if k != "signature"}
++        node_public_key(node_id).verify(raw, _canonical(body))
++        return True
++    except (InvalidSignature, ValueError, TypeError):
++        return False
++
++
++def verify_decision(decision: Any, sent: dict, node_id: str) -> Optional[str]:
++    """None if the decision may be acted on, else why not."""
++    if not isinstance(decision, dict):
++        return "decision is not an object"
++    if decision.get("node_id") != node_id or not _signature_ok(decision, node_id):
++        return "decision signature does not verify against AAB_NODE_ID"
++    p = sent["principal"]
++    echo = {
++        "principal": {"agent_class": p.get("agent_class"), "agent_instance": p.get("agent_instance")},
++        "delegation_chain": [link.get("decision_id") for link in sent["delegation_chain"]],
++        "action": sent["action"],
++        "resource": sent["resource"],
++        "surface": sent["surface"],
++    }
++    for key, want in echo.items():
++        if decision.get(key) != want:
++            return f"decision is for a different {key}"
++    try:
++        exp = datetime.fromisoformat(str(decision.get("expires_at")))
++    except ValueError:
++        return "decision has no valid expires_at"
++    if exp.tzinfo is None or datetime.now(timezone.utc) >= exp:
++        return "decision expired"
++    if decision.get("decision") == "allow" and decision.get("obligations"):
++        # The gateway cannot inject brokered credentials into an agent
++        # process without handing the agent the secret; it refuses instead.
++        return "decision carries obligations the gateway cannot fulfil"
++    return None
++
++
++# --- the call -----------------------------------------------------------------
++
++def _decode(value: Optional[str], what: str) -> Any:
++    if value is None:
++        return None
++    if len(value) > _MAX_HEADER:
++        raise AuthzDenied(400, {"decision": "deny", "reason": f"{what} header too large"})
++    try:
++        return json.loads(base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)))
++    except (ValueError, TypeError):
++        raise AuthzDenied(400, {"decision": "deny", "reason": f"{what} header is not base64url JSON"}) from None
++
++
++_outage: dict[str, Any] = {}
++
++#: Test hook: an httpx transport to reach AAB through (None = the network).
++_transport: Optional[httpx.AsyncBaseTransport] = None
++
++
++async def _report_recovery(client: httpx.AsyncClient) -> None:
++    if not _outage:
++        return
++    report = dict(_outage, ended_at=datetime.now(timezone.utc).isoformat())
++    _outage.clear()
++    try:
++        await client.post("/v1/outages", json=report)
++    except httpx.HTTPError:
++        pass
++
++
++def _record_failure(error: str) -> None:
++    if not _outage:
++        _outage.update(started_at=datetime.now(timezone.utc).isoformat(), denied_count=0, consequential_denied=0, error=error[:200])
++    _outage["denied_count"] += 1
++    _outage["consequential_denied"] += 1
++
++
++async def authorize_invoke(headers: Mapping[str, str], agent_id: str, classification: Optional[str] = None) -> Optional[list]:
++    """Decide one invoke. Returns the chain for the invoked agent, or None when AAB is off."""
++    if not enabled():
++        if required():
++            raise AuthzDenied(503, {"decision": "deny", "reason": "authorization is required but AAB_URL is not configured"})
++        return None
++    node_id = os.environ.get("AAB_NODE_ID", "").strip()
++    token = os.environ.get("AAB_PEP_TOKEN", "").strip()
++    if not node_id or not token:
++        raise AuthzDenied(503, {"decision": "deny", "reason": "AAB_NODE_ID and AAB_PEP_TOKEN must be set with AAB_URL"})
++
++    principal = _decode(headers.get(PRINCIPAL_HEADER), "X-AAB-Principal")
++    if not isinstance(principal, dict):
++        raise AuthzDenied(401, {"decision": "deny", "reason": "X-AAB-Principal header is required"})
++    chain = _decode(headers.get(DELEGATION_HEADER), "X-AAB-Delegation") or []
++    if not isinstance(chain, list) or not all(isinstance(x, dict) for x in chain):
++        raise AuthzDenied(400, {"decision": "deny", "reason": "X-AAB-Delegation must be a list of links"})
++
++    sent = {
++        "principal": principal,
++        "delegation_chain": chain,
++        "action": {"capability": "a2a.invoke", "verb": "invoke"},
++        "resource": {"id": f"agent:{agent_id}", "classification": classification or os.environ.get("AAB_A2A_CLASSIFICATION", "internal")},
++        "context": {"reach": os.environ.get("AAB_A2A_REACH", "internal")},
++        "surface": "a2a",
++    }
++    try:
++        timeout = float(os.environ.get("AAB_TIMEOUT_S", "1.0"))
++    except ValueError:
++        timeout = 1.0
++    async with httpx.AsyncClient(base_url=os.environ["AAB_URL"].rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout, transport=_transport) as client:
++        try:
++            r = await client.post("/v1/decide", json=sent)
++        except httpx.HTTPError as exc:
++            _record_failure(type(exc).__name__)
++            logger.warning("AAB unreachable (%s); invoke of %s denied (fail closed)", type(exc).__name__, agent_id)
++            raise AuthzDenied(503, {"decision": "deny", "reason": "authorization unavailable"}) from None
++        if r.status_code >= 500 or r.status_code in (401, 403):
++            _record_failure(f"HTTP {r.status_code}")
++            logger.warning("AAB answered HTTP %d; invoke of %s denied (fail closed)", r.status_code, agent_id)
++            raise AuthzDenied(503, {"decision": "deny", "reason": "authorization unavailable"})
++        if r.status_code != 200:
++            # 422: the caller's principal or chain is malformed.
++            raise AuthzDenied(400, {"decision": "deny", "reason": "authorization request rejected", "detail": _safe_json(r)})
++        await _report_recovery(client)
++    try:
++        decision = r.json()
++    except ValueError:
++        raise AuthzDenied(403, {"decision": "deny", "reason": "decision failed verification"}) from None
++    problem = verify_decision(decision, sent, node_id)
++    if problem:
++        logger.warning("AAB decision for %s rejected: %s", agent_id, problem)
++        raise AuthzDenied(403, {"decision": "deny", "reason": "decision failed verification"})
++    verdict = decision.get("decision")
++    if verdict == "allow":
++        return chain + [{"agent_instance": principal.get("agent_instance"), "decision_id": decision.get("decision_id")}]
++    body = {"decision": verdict, "reason": decision.get("reason"), "decision_id": decision.get("decision_id")}
++    if verdict == "escalate":
++        body["escalation_id"] = decision.get("escalation_id")
++    raise AuthzDenied(403, body)
++
++
++def _safe_json(r: httpx.Response) -> Any:
++    try:
++        return r.json().get("detail")
++    except (ValueError, AttributeError):
++        return None
++
++
++def child_chain_env() -> dict[str, str]:
++    chain = current_child_chain.get()
++    return {CHAIN_ENV: json.dumps(chain, separators=(",", ":"))} if chain is not None else {}
+diff --git a/src/invoker.py b/src/invoker.py
+index 5daf327..7039192 100644
+--- a/src/invoker.py
++++ b/src/invoker.py
+@@ -79,6 +79,7 @@ from dataclasses import dataclass
+ from typing import Optional
+ 
+ from .log_safety import get_logger
++from . import authz
+ from .text_safety import class_name, encodes_as_utf8
+ 
+ # One-line records: see src/log_safety.py.
+@@ -96,6 +97,8 @@ GATEWAY_SECRET_ENV = (
+     "ELEVATED_API_KEYS",
+     "A2A_AUDIT_EVENT_ROUTER_TOKEN",
+     "A2A_GATEWAY_ENV_FILE",
++    # The gateway's credential for the AAB control plane (src/authz.py).
++    "AAB_PEP_TOKEN",
+ )
+ 
+ 
+@@ -104,8 +107,16 @@ class InvokerConfigError(RuntimeError):
+ 
+ 
+ def child_env() -> dict[str, str]:
+-    """The environment for an agent process: ours, minus GATEWAY_SECRET_ENV."""
+-    return {k: v for k, v in os.environ.items() if k not in GATEWAY_SECRET_ENV}
++    """The environment for an agent process: ours, minus GATEWAY_SECRET_ENV.
++
++    When AAB authorized this invoke, the agent also receives the delegation
++    chain it acts under (``AAB_DELEGATION_CHAIN``), so its own calls are
++    bounded by its caller's authority. A chain value inherited from the
++    gateway's own environment is never passed on.
++    """
++    env = {k: v for k, v in os.environ.items() if k not in GATEWAY_SECRET_ENV and k != authz.CHAIN_ENV}
++    env.update(authz.child_chain_env())
++    return env
+ 
+ 
+ def _same_dir(a: str, b: str) -> bool:
+diff --git a/src/main.py b/src/main.py
+index 7c16c01..1618863 100644
+--- a/src/main.py
++++ b/src/main.py
+@@ -28,6 +28,7 @@ from src.adapters.mcp_bridge import (
+ )
+ from src.audit import close_trail, emit_audit_event
+ from src.auth import require_api_key, is_elevated_key
++from src import authz
+ from src.invoker import InvocationResult, checked_result, invoke_agent  # noqa: F401 - tests build results from main
+ from src.log_safety import get_logger
+ from src.rate_limiter import rate_limiter
+@@ -126,8 +127,11 @@ async def _run_agent_job(
+     context: Optional[str],
+     caller_id: str,
+     trust_level: str,
++    child_chain: Optional[list] = None,
+ ) -> None:
+     """Background task that runs an agent invocation and updates the job record."""
++    # The delegation chain the invoked agent acts under (src/authz.py).
++    authz.current_child_chain.set(child_chain)
+     job = _jobs.get(job_id)
+     if not job:
+         logger.error("Job %s not found in store", job_id)
+@@ -387,6 +391,14 @@ async def invoke_agent_endpoint(
+             ),
+         )
+ 
++    # Authorization: every invoke blocks on the AAB control plane when it is
++    # configured (src/authz.py). After the trust check, so a standard key is
++    # still refused an elevated agent without a round trip.
++    try:
++        child_chain = await authz.authorize_invoke(http_request.headers, agent_id, agent.classification)
++    except authz.AuthzDenied as exc:
++        raise HTTPException(status_code=exc.status, detail=exc.body) from None
++
+     # Create job
+     job_id = str(uuid.uuid4())
+     job = JobRecord(
+@@ -418,6 +430,7 @@ async def invoke_agent_endpoint(
+         request.context,
+         request.caller_id,
+         agent.trust_level,
++        child_chain,
+     )
+ 
+     logger.info("Job %s created for agent %s by caller %s", job_id, _lg(agent_id), _lg(request.caller_id))
+diff --git a/tests/test_authz.py b/tests/test_authz.py
+new file mode 100644
+index 0000000..590c6f8
+--- /dev/null
++++ b/tests/test_authz.py
+@@ -0,0 +1,276 @@
++"""Every invoke is authorized by AAB when it is configured (src/authz.py).
++
++A mock control plane signs decisions with a test Ed25519 key whose did:key is
++pinned as AAB_NODE_ID, so these tests exercise the real verification path:
++signature, echo of the exact call, expiry, obligations, and fail-closed.
++"""
++
++from __future__ import annotations
++
++import base64
++import json
++from datetime import datetime, timedelta, timezone
++
++import httpx
++import pytest
++from cryptography.hazmat.primitives import serialization
++from cryptography.hazmat.primitives.asymmetric import ed25519
++
++from tests.conftest import API_KEY, ELEVATED_KEY
++
++_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
++NODE_KEY = ed25519.Ed25519PrivateKey.generate()
++
++
++def _b58(data: bytes) -> str:
++    n, out = int.from_bytes(data, "big"), ""
++    while n:
++        n, r = divmod(n, 58)
++        out = _B58[r] + out
++    return "1" * (len(data) - len(data.lstrip(b"\0"))) + out
++
++
++def _did(key: ed25519.Ed25519PrivateKey) -> str:
++    raw = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
++    return "did:key:z" + _b58(b"\xed\x01" + raw)
++
++
++NODE_ID = _did(NODE_KEY)
++PRINCIPAL = {
++    "agent_class": "conductor",
++    "agent_version": "sha256:" + "a" * 64,
++    "agent_instance": "nhi_conductor_1",
++    "identity": {"scheme": "did", "subject": "did:key:zAgent", "proof": "x.y.z"},
++}
++
++
++def _b64(value) -> str:
++    return base64.urlsafe_b64encode(json.dumps(value).encode()).rstrip(b"=").decode()
++
++
++def _sign(body: dict, key=NODE_KEY) -> dict:
++    canon = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
++    sig = base64.urlsafe_b64encode(key.sign(canon)).rstrip(b"=").decode()
++    return dict(body, signature="ed25519:" + sig)
++
++
++class MockPDP:
++    """Answers /v1/decide with a signed decision; records every call."""
++
++    def __init__(self, verdict="allow", **tamper):
++        self.verdict = verdict
++        self.tamper = tamper
++        self.calls: list[dict] = []
++        self.outages: list[dict] = []
++        self.down = False
++
++    def __call__(self, request: httpx.Request) -> httpx.Response:
++        if self.down:
++            raise httpx.ConnectError("refused")
++        body = json.loads(request.content)
++        if request.url.path == "/v1/outages":
++            self.outages.append(body)
++            return httpx.Response(200, json={"recorded": "x"})
++        assert request.headers["authorization"] == "Bearer pep-token"
++        self.calls.append(body)
++        now = datetime.now(timezone.utc)
++        d = {
++            "decision": self.verdict,
++            "decision_id": f"dcn_{len(self.calls)}",
++            "obligations": [],
++            "reason": {"allow": "within grant", "deny": "capability not granted", "escalate": "escalated for human approval"}[self.verdict],
++            "principal": {"agent_class": body["principal"]["agent_class"], "agent_instance": body["principal"]["agent_instance"]},
++            "delegation_chain": [link["decision_id"] for link in body["delegation_chain"]],
++            "action": body["action"],
++            "resource": body["resource"],
++            "surface": body["surface"],
++            "escalation_id": "esc_1" if self.verdict == "escalate" else None,
++            "issued_at": now.isoformat(),
++            "expires_at": (now + timedelta(seconds=60)).isoformat(),
++            "node_id": NODE_ID,
++        }
++        key = NODE_KEY
++        for k, v in self.tamper.items():
++            if k == "key":
++                key = v
++            else:
++                d[k] = v
++        return httpx.Response(200, json=_sign(d, key))
++
++
++@pytest.fixture
++def aab(client, monkeypatch):
++    """A client with AAB enabled against a MockPDP; returns (make_client, pdp, invoked)."""
++    invoked: list[dict] = []
++
++    def make(pdp: MockPDP, **env):
++        c = client(AAB_URL="http://aab.test", AAB_NODE_ID=NODE_ID, AAB_PEP_TOKEN="pep-token", **env)
++        from src import authz, invoker
++
++        monkeypatch.setattr(authz, "_transport", httpx.MockTransport(pdp))
++        authz._outage.clear()
++
++        async def spy(agent_id, full_prompt, context, bare=None):
++            invoked.append({"agent_id": agent_id, "env": invoker.child_env()})
++            return invoker.InvocationResult(success=True, output="ok", return_code=0)
++
++        monkeypatch.setitem(invoker.EXECUTORS, "echo", spy)
++        return c
++
++    return make, invoked
++
++
++def _invoke(c, agent="test-standard", key=API_KEY, principal=PRINCIPAL, chain=None):
++    headers = {"X-API-Key": key}
++    if principal is not None:
++        headers["X-AAB-Principal"] = _b64(principal)
++    if chain is not None:
++        headers["X-AAB-Delegation"] = _b64(chain)
++    return c.post(f"/api/v1/agents/{agent}/invoke", json={"prompt": "hi", "caller_id": "c1"}, headers=headers)
++
++
++def _mcp(c, agent="test-standard", principal=PRINCIPAL):
++    headers = {"X-API-Key": API_KEY}
++    if principal is not None:
++        headers["X-AAB-Principal"] = _b64(principal)
++    from src.adapters.mcp_bridge import tool_name_for_agent
++
++    return c.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
++                                "params": {"name": tool_name_for_agent(agent), "arguments": {"prompt": "hi"}}}, headers=headers)
++
++
++def test_allow_runs_and_passes_the_chain_to_the_agent(aab):
++    make, invoked = aab
++    pdp = MockPDP("allow")
++    c = make(pdp)
++    upstream = [{"agent_instance": "nhi_root", "decision_id": "dcn_root"}]
++    r = _invoke(c, chain=upstream)
++    assert r.status_code == 202
++    sent = pdp.calls[0]
++    assert sent["action"] == {"capability": "a2a.invoke", "verb": "invoke"}
++    assert sent["resource"] == {"id": "agent:test-standard", "classification": "internal"}
++    assert sent["surface"] == "a2a" and sent["delegation_chain"] == upstream
++    chain = json.loads(invoked[0]["env"]["AAB_DELEGATION_CHAIN"])
++    assert chain == upstream + [{"agent_instance": "nhi_conductor_1", "decision_id": "dcn_1"}]
++    assert "AAB_PEP_TOKEN" not in invoked[0]["env"]  # the gateway's credential stays in the gateway
++
++
++@pytest.mark.parametrize("verdict, extra", [("deny", {}), ("escalate", {"escalation_id": "esc_1"})])
++def test_deny_and_escalate_do_not_run(aab, verdict, extra):
++    make, invoked = aab
++    c = make(MockPDP(verdict))
++    r = _invoke(c)
++    assert r.status_code == 403
++    assert r.json()["detail"]["decision"] == verdict
++    for k, v in extra.items():
++        assert r.json()["detail"][k] == v
++    assert invoked == []
++
++
++@pytest.mark.parametrize(
++    "tamper",
++    [
++        {"key": ed25519.Ed25519PrivateKey.generate()},                     # signed by someone else
++        {"resource": {"id": "agent:test-elevated", "classification": "internal"}},  # for another call
++        {"principal": {"agent_class": "conductor", "agent_instance": "nhi_other"}},
++        {"delegation_chain": ["dcn_forged"]},
++        {"expires_at": (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat()},
++        {"node_id": _did(ed25519.Ed25519PrivateKey.generate())},
++        {"obligations": [{"type": "inject_credential", "ref": "vault://x", "ttl_s": 60, "credential_id": "c"}]},
++    ],
++)
++def test_unverifiable_decisions_are_denied(aab, tamper):
++    make, invoked = aab
++    c = make(MockPDP("allow", **tamper))
++    r = _invoke(c)
++    assert r.status_code == 403 and r.json()["detail"]["reason"] == "decision failed verification"
++    assert invoked == []
++
++
++def test_principal_header_required(aab):
++    make, invoked = aab
++    pdp = MockPDP("allow")
++    c = make(pdp)
++    assert _invoke(c, principal=None).status_code == 401
++    r = c.post("/api/v1/agents/test-standard/invoke", json={"prompt": "hi", "caller_id": "c"},
++               headers={"X-API-Key": API_KEY, "X-AAB-Principal": "%%%not-base64%%%"})
++    assert r.status_code == 400
++    assert pdp.calls == [] and invoked == []
++
++
++def test_fail_closed_and_outage_reported_on_recovery(aab):
++    make, invoked = aab
++    pdp = MockPDP("allow")
++    c = make(pdp)
++    pdp.down = True
++    r = _invoke(c)
++    assert r.status_code == 503 and r.json()["detail"]["reason"] == "authorization unavailable"
++    assert _invoke(c).status_code == 503
++    assert invoked == []
++    pdp.down = False
++    assert _invoke(c).status_code == 202
++    assert len(pdp.outages) == 1 and pdp.outages[0]["denied_count"] == 2
++
++
++def test_elevated_trust_check_still_applies(aab):
++    make, invoked = aab
++    pdp = MockPDP("allow")
++    c = make(pdp)
++    assert _invoke(c, agent="test-elevated", key=API_KEY).status_code == 403
++    assert pdp.calls == []  # refused before any round trip
++    assert _invoke(c, agent="test-elevated", key=ELEVATED_KEY).status_code == 202
++
++
++def test_mcp_path_is_authorized_too(aab):
++    make, invoked = aab
++    c = make(MockPDP("deny"))
++    r = _mcp(c).json()
++    assert r["error"]["code"] == -32603 and "not authorized" in r["error"]["message"]
++    assert invoked == []
++    c = make(MockPDP("allow"))
++    r = _mcp(c).json()
++    assert "result" in r and invoked[-1]["agent_id"] == "test-standard"
++    assert "AAB_DELEGATION_CHAIN" in invoked[-1]["env"]
++
++
++def test_required_without_url_refuses_everything(client, monkeypatch):
++    c = client(AAB_REQUIRED="1")
++    monkeypatch.delenv("AAB_URL", raising=False)
++    r = _invoke(c)
++    assert r.status_code == 503
++    assert "not authorized" in _mcp(c).json()["error"]["message"]
++
++
++def test_no_route_invokes_an_agent_without_authorization(aab):
++    """F0.8 routing test: every route is classified; every invoking route is gated.
++
++    A new route fails this test until it is listed here, so an ungoverned path
++    to an agent cannot be added by accident.
++    """
++    make, invoked = aab
++    c = make(MockPDP("deny"))
++    from src.main import app
++
++    routes = {(m, r.path) for r in app.routes for m in getattr(r, "methods", set()) or set()}
++    invoking = {("POST", "/api/v1/agents/{agent_id}/invoke"), ("POST", "/mcp")}
++    read_only = {
++        ("GET", "/health"),
++        ("GET", "/api/v1/agents"),
++        ("GET", "/api/v1/jobs/{job_id}"),
++        ("GET", "/.well-known/agent.json"),
++    }
++    unclassified = routes - invoking - read_only - {("HEAD", p) for _, p in read_only}
++    assert unclassified == set(), f"classify these routes: {unclassified}"
++    for agent in ("test-standard", "test-elevated"):
++        for key in (API_KEY, ELEVATED_KEY):
++            assert _invoke(c, agent=agent, key=key).status_code in (403,)
++            _mcp(c, agent=agent)
++    assert invoked == []
++
++
++def test_child_chain_not_inherited_from_gateway_env(client, monkeypatch):
++    client()
++    monkeypatch.setenv("AAB_DELEGATION_CHAIN", '[{"forged": true}]')
++    from src import invoker
++
++    assert "AAB_DELEGATION_CHAIN" not in invoker.child_env()
+-- 
+2.43.0
+

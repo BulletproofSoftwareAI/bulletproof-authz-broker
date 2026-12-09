@@ -1,0 +1,4 @@
+# Test dependencies, as ranges: edit THIS file, then regenerate requirements-dev.txt:
+#   uv pip compile requirements-dev.in --universal --python-version 3.12 --generate-hashes -c requirements.txt -o requirements-dev.txt
+-r requirements.in
+pytest>=8.0,<10.0

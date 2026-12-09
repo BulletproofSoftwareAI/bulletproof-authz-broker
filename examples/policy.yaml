@@ -1,0 +1,133 @@
+# Example AAB policy covering every section. The keys below are examples only:
+# replace them with your agents' real identities (`aab enroll`) and your
+# peers' real node ids. Validate with:  python -c "from aab.policy import load_policy; load_policy('examples/policy.yaml')"
+
+policy_version: "2026-12-09.1"
+
+# Ordered lowest -> highest. A grant's ceiling is one of these labels.
+classification_levels: [public, internal, confidential, restricted]
+
+delegation:
+  capabilities: [a2a.invoke]   # actions that create a delegation link
+  max_age_s: 3600              # how long a delegation may be presented
+  max_depth: 8
+
+decisions:
+  ttl_s: 60                    # a PEP must act on a decision within this
+  approval_ttl_s: 3600         # a human approval is valid this long, once
+
+identity:
+  audience: aab                # the `aud` every proof must name
+  proof_max_age_s: 300         # max lifetime of a did:key / card proof
+  spiffe:
+    trust_domains:
+      prod.example.org:
+        jwt_bundle: bundles/prod-jwt.json      # JWKS; relative to this file
+        x509_bundle: bundles/prod-ca.pem       # roots for X.509-SVIDs (needs an attest_x509 PEP)
+  agent_card:
+    issuers: []                # card issuers trusted for local agents; peers are added automatically
+
+agents:
+  research:
+    description: Research assistant
+    mode: enforce              # observe: record would-be decisions, block nothing
+    identities:
+      - spiffe://prod.example.org/agent/research
+      - did:key:z6MkfyyCiPakc7UtQCAJ5gUv5Fo9UwKqpeSGkFJwotK24DGb
+    versions: []               # pin agent_version digests here to block unreviewed builds
+    grant:
+      capabilities:
+        db.read: [get, list]
+        web.read: [get]
+        a2a.invoke: [invoke]
+        crm.note: [create]
+        payments.*: [create]
+      ceiling: confidential
+      reach: [internal, "web:*.example.com", "web:docs.python.org"]
+      time:
+        windows: [{days: [mon, tue, wed, thu, fri], hours: "07:00-19:00"}]   # UTC
+      budget: {limit: "250.00", currency: USD, period: day}
+      escalate:
+        above_amount: "100.00"                 # bigger spends need a human
+        capabilities: {db.delete: [delete]}    # never automatic; always a human
+      tainted_escalate: [payments.*, email.send]   # derived from web/email content -> human
+    credentials:
+      db.read: {ref: "vault://secret/data/research/db", ttl_s: 300, inject: authorization_bearer}
+
+  writer:
+    mode: observe
+    identities: [did:key:z6MkhzExttpXtJ62b6fp6txkhkRnWPZVoS3Ku2WELaStzkda]
+    grant:
+      capabilities: {docs.write: [update], email.send: [send]}
+      ceiling: internal
+      reach: [internal, "email:partner.example"]
+
+  # A counterparty's billing agent, known through signed email intents.
+  vendor-billing:
+    mode: enforce
+    identities: [did:key:z6MkiHndP9LxX6Yi2okYJRAjBbJNs2hobuVMS5z7rGbNkSF7]
+    grant:
+      capabilities: {payments.transfer: [create]}
+      ceiling: internal
+      reach: ["email:vendor.example"]
+      budget: {limit: "1000", currency: EUR, period: day}
+      escalate: {above_amount: "500"}
+
+  # The partner's analyst, known through the partner node's signed card.
+  partner-analyst:
+    mode: enforce
+    identities: ["card-issuer:did:key:z6MkmNVXb1DwuorPArTuQZD7nC4g6z9Nz5SPTcQhZp5BuwxK"]
+    grant:
+      capabilities: {reports.read: [get]}
+      ceiling: internal
+      reach: [internal]
+
+web:
+  converter_url: http://markdown-for-agents:8000   # bulletproof-markdown-for-agents
+  allowed_ports: [80, 443]
+  max_bytes: 5000000
+  timeout_s: 30
+
+email:
+  authserv_ids: [mx.example.org]       # only our MTA's Authentication-Results count
+  senders:                             # authenticated legacy senders -> triage queue
+    vendor.example: accounts-payable
+    partner.example: partnerships
+  replay_window_s: 86400               # max lifetime of a signed intent (store-and-forward)
+  outbound_from: agents@example.org
+  intents:
+    invoice.pay:
+      description: Pay a vendor invoice
+      capability: payments.transfer
+      verb: create
+      resource: "invoice/{invoice_id}"
+      classification: internal
+      reach: "email:{sender_domain}"
+      amount: amount
+      currency: currency
+      params:
+        invoice_id: {type: id}
+        amount: {type: decimal}
+        currency: {type: currency}
+        memo: {type: string, required: false, max_len: 200}
+  triage:
+    max_summary_chars: 800
+
+federation:
+  peers:
+    partner:
+      node_id: did:key:z6MkmNVXb1DwuorPArTuQZD7nC4g6z9Nz5SPTcQhZp5BuwxK
+      endpoint: https://aab.partner.example
+      trust: 0.8                       # weight of the partner's reputation reports
+      ceiling:                         # the most any partner agent may ever do here
+        capabilities: {reports.read: [get], a2a.invoke: [invoke]}
+        ceiling: internal
+        reach: [internal]
+  min_reputation: 0.3
+  report_quota_per_day: 100
+  report_max_age_days: 30
+  publish:                             # signed cards this node serves to peers
+    research:
+      capabilities: [a2a.invoke, db.read]
+      endpoints: ["https://agents.example.org/research"]
+      lifetime_days: 7
