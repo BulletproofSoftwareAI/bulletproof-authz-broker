@@ -1,8 +1,10 @@
 # A2A adapter: `bulletproof-a2a-gateway` patch
 
 The A2A enforcement point is the existing gateway, changed to authorize every
-invoke through this control plane. The change lives in that repository; it is
-kept here as a `git format-patch` file until it is merged there.
+invoke through this control plane. The change lives in that repository: it was
+merged as gateway PR #17 and ships in `bulletproof-a2a-gateway` 1.2.17 (off unless
+`AAB_URL` is set). The `git format-patch` file below is kept as the reviewed
+change against `BASE_COMMIT`; use gateway 1.2.17 or later rather than applying it.
 
 | File | What |
 | --- | --- |
