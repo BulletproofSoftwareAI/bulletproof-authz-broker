@@ -1,4 +1,7 @@
 # Test dependencies, as ranges: edit THIS file, then regenerate requirements-dev.txt:
 #   uv pip compile requirements-dev.in --universal --python-version 3.12 --generate-hashes -c requirements.txt -o requirements-dev.txt
+# Add --exclude-newer <UTC now minus 14 days> to that command: CI runs
+# scripts/check_pin_cooldown.py, which fails on any pin uploaded less than 14 days ago.
+# Then delete the --exclude-newer text uv copies into the generated header.
 -r requirements.in
 pytest>=8.0,<10.0
