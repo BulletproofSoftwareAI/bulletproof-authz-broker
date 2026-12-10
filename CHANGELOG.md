@@ -4,7 +4,9 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased
+## 0.2.2 — 2026-12-10 — federation causal order
+
+A fix to cross-node evidence reconstruction.
 
 ### Fixed
 
