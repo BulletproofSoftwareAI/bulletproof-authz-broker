@@ -15,28 +15,63 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
+import threading
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
+import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
-from .auth import TokenStore
+from . import views
+from .auth import ROLES, TokenStore
 from .broker import BrokerError, CredentialBroker, backend_from_env
 from .crypto import SigningKey
 from .engine import ControlPlane, PepCaller
 from .ids import reference_id
-from .ledger import Ledger
+from .ledger import Ledger, now_iso
 from .logsafe import get_logger, lg
 from .models import DecideRequest
-from .observe import propose_grant
+from .observe import apply_proposal, enroll_agent, propose_grant
 from .peers import PortableDecisionError, verify_portable_decision
-from .policy import PolicyError
+from .policy import PolicyError, dump_policy, write_policy_text
 from .siem import emitter_from_env
+
+DEFAULT_CONSOLE_DIR = Path(__file__).resolve().parent / "console"
+CONSOLE_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; "
+        "font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+}
+_CONSOLE_FILE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2)$")
+_CONSOLE_TYPES = {
+    "html": "text/html; charset=utf-8",
+    "css": "text/css; charset=utf-8",
+    "js": "text/javascript; charset=utf-8",
+    "svg": "image/svg+xml",
+    "png": "image/png",
+    "ico": "image/x-icon",
+    "woff2": "font/woff2",
+}
+WRITES_DISABLED = "admin writes are disabled on this node"
+
+
+class WritesDisabled(Exception):
+    """A write endpoint was called on a node without AAB_ADMIN_WRITES=1."""
+
+    def __init__(self, cli: str):
+        super().__init__(WRITES_DISABLED)
+        self.cli = cli
 
 logger = get_logger(__name__)
 
@@ -66,6 +101,16 @@ class ObservationBody(_Body):
     detail: dict = Field(default_factory=dict)
 
 
+class EnrollBody(_Body):
+    agent_class: str = Field(..., min_length=1, max_length=128)
+    identity: str = Field(..., min_length=1, max_length=1024)
+    description: Optional[str] = Field(None, max_length=200)
+
+
+class ApplyBody(_Body):
+    agent_class: str = Field(..., min_length=1, max_length=128)
+
+
 class OutageBody(_Body):
     started_at: str = Field(..., max_length=64)
     ended_at: Optional[str] = Field(None, max_length=64)
@@ -90,6 +135,9 @@ def role_dependency(*allowed: str):
         entry = request.app.state.tokens.authenticate(token)
         if entry is None:
             raise HTTPException(401, "missing or invalid bearer token", headers={"WWW-Authenticate": "Bearer"})
+        last_used = getattr(request.app.state, "token_last_used", None)
+        if last_used is not None:
+            last_used[entry.name] = now_iso()
         if not entry.roles & set(allowed):
             raise HTTPException(403, "token lacks the required role")
         return PepCaller(entry.name, entry.roles)
@@ -97,7 +145,14 @@ def role_dependency(*allowed: str):
     return dep
 
 
-def create_app(plane: ControlPlane, tokens: TokenStore, extra_routers: tuple = ()) -> FastAPI:
+def create_app(
+    plane: ControlPlane,
+    tokens: TokenStore,
+    extra_routers: tuple = (),
+    *,
+    admin_writes: bool = False,
+    console_dir: Optional[str | os.PathLike] = None,
+) -> FastAPI:
     app = FastAPI(
         title="Agent Authorization Broker",
         version=__version__,
@@ -107,6 +162,10 @@ def create_app(plane: ControlPlane, tokens: TokenStore, extra_routers: tuple = (
     )
     app.state.plane = plane
     app.state.tokens = tokens
+    app.state.token_last_used = {}
+    app.state.admin_writes = admin_writes
+    console_root = Path(console_dir) if console_dir else DEFAULT_CONSOLE_DIR
+    policy_write_lock = threading.Lock()
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_req: Request, exc: RequestValidationError) -> JSONResponse:
@@ -115,6 +174,10 @@ def create_app(plane: ControlPlane, tokens: TokenStore, extra_routers: tuple = (
             for e in exc.errors()[:20]
         ]
         return JSONResponse(status_code=422, content={"detail": errors})
+
+    @app.exception_handler(WritesDisabled)
+    async def _writes_disabled(_req: Request, exc: WritesDisabled) -> JSONResponse:
+        return JSONResponse(status_code=403, content={"detail": WRITES_DISABLED, "cli": exc.cli})
 
     @app.exception_handler(Exception)
     async def _internal(_req: Request, exc: Exception) -> JSONResponse:
@@ -289,6 +352,128 @@ def create_app(plane: ControlPlane, tokens: TokenStore, extra_routers: tuple = (
             raise HTTPException(404, "agent class is not enrolled")
         return propose_grant(plane.ledger.replay(agent_class=agent_class, limit=100000), agent_class, plane.policy)
 
+    # --- console read models ------------------------------------------------
+
+    @app.get("/v1/whoami")
+    def whoami(caller: PepCaller = Depends(role(*sorted(ROLES)))) -> dict:
+        return {"name": caller.name, "roles": sorted(caller.roles), "node_id": plane.node_id, "admin_writes": app.state.admin_writes}
+
+    @app.get("/v1/policy")
+    def policy_read(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        return views.policy_view(plane.policy)
+
+    @app.get("/v1/stats")
+    def stats(hours: int = Query(24, ge=1, le=168), _c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        now = datetime.now(timezone.utc)  # ledger timestamps are wall-clock UTC
+        records = plane.ledger.since(views.window_start(now, hours), kinds=("decision",))
+        return views.stats_view(records, now, hours)
+
+    @app.get("/v1/spend")
+    def spend(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        return views.spend_view(plane.policy, dict(plane.state.spend), plane.clock())
+
+    @app.get("/v1/freezes")
+    def freezes(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        st = plane.state
+        return views.freezes_view(plane.ledger.iter_kind("control"), set(st.frozen_classes), set(st.frozen_instances))
+
+    @app.get("/v1/peps")
+    def peps(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        since = views.window_start(datetime.now(timezone.utc), 24)
+        names = [e.name for e in tokens.entries if "pep" in e.roles]
+        return views.peps_view(names, plane.ledger.since(since, kinds=("decision", "control")))
+
+    @app.get("/v1/tokens")
+    def tokens_read(_c: PepCaller = Depends(role("operator"))) -> dict:
+        return views.tokens_view(tokens.entries, app.state.token_last_used)
+
+    @app.get("/v1/ledger/export")
+    def ledger_export(_c: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
+        def lines():
+            for rec in plane.ledger.iter_all():
+                yield json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n"
+
+        name = f"aab-ledger-{plane.node_id[-8:]}.jsonl"
+        return StreamingResponse(
+            lines(),
+            media_type="application/x-ndjson",
+            headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"},
+        )
+
+    # --- admin writes (operator; off unless AAB_ADMIN_WRITES=1) ---------------
+
+    def admin_writer(cli: str) -> Callable:
+        check_role = role("operator")
+
+        def dep(request: Request) -> PepCaller:
+            caller = check_role(request)
+            if not app.state.admin_writes:
+                raise WritesDisabled(cli)
+            return caller
+
+        return dep
+
+    def write_policy(mutate: Callable[[dict], dict], actor: str):
+        """Edit the policy file and activate it; on any failure the old file and policy stay."""
+        with policy_write_lock:
+            path = plane.policy_path
+            old_text = path.read_text(encoding="utf-8")
+            doc = mutate(yaml.safe_load(old_text))
+            try:
+                dump_policy(doc, path)
+            except PolicyError as exc:
+                raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
+            try:
+                return plane.reload_policy(actor)
+            except (PolicyError, ValueError) as exc:
+                write_policy_text(path, old_text)
+                raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
+
+    @app.post("/v1/agents")
+    def enroll(body: EnrollBody, caller: PepCaller = Depends(admin_writer("aab enroll <agent-class> --identity <binding>"))) -> dict:
+        def mutate(doc: dict) -> dict:
+            if body.agent_class in (doc.get("agents") or {}):
+                raise HTTPException(409, "agent class is already enrolled")
+            return enroll_agent(doc, body.agent_class, [body.identity], body.description or "")
+
+        p = write_policy(mutate, caller.name)
+        return {"policy_version": p.version, "agent_class": body.agent_class, "mode": p.agents[body.agent_class].mode}
+
+    @app.post("/v1/policy/propose/apply")
+    def apply(body: ApplyBody, caller: PepCaller = Depends(admin_writer("aab propose <agent-class> --apply"))) -> dict:
+        if plane.policy.agent(body.agent_class) is None:
+            raise HTTPException(404, "agent class is not enrolled")
+        proposal = propose_grant(plane.ledger.replay(agent_class=body.agent_class, limit=100000), body.agent_class, plane.policy)
+        if not proposal["observed_actions"]:
+            raise HTTPException(409, "no observed activity for this class; there is nothing to build a grant from")
+
+        def mutate(doc: dict) -> dict:
+            if body.agent_class not in (doc.get("agents") or {}):
+                raise HTTPException(409, "the policy file no longer enrolls this class; reload and retry")
+            return apply_proposal(doc, body.agent_class, proposal["proposed_grant"])
+
+        p = write_policy(mutate, caller.name)
+        return {"policy_version": p.version, "agent_class": body.agent_class, "mode": p.agents[body.agent_class].mode}
+
+    # --- the console (static files, same origin) ------------------------------
+
+    @app.get("/console", include_in_schema=False)
+    def console_root_redirect() -> RedirectResponse:
+        # A trailing slash makes the page's relative asset URLs resolve under /console/.
+        return RedirectResponse("/console/", status_code=307, headers=CONSOLE_HEADERS)
+
+    @app.get("/console/", include_in_schema=False)
+    def console_index() -> Response:
+        return console_file("index.html")
+
+    @app.get("/console/{name}", include_in_schema=False)
+    def console_file(name: str) -> Response:
+        m = _CONSOLE_FILE.match(name)
+        f = console_root / name
+        if not m or not f.is_file():
+            return JSONResponse({"detail": "not found"}, status_code=404, headers=CONSOLE_HEADERS)
+        return Response(f.read_bytes(), media_type=_CONSOLE_TYPES[m.group(1)], headers=CONSOLE_HEADERS)
+
     for router in extra_routers:
         app.include_router(router)
     return app
@@ -306,4 +491,10 @@ def app_from_env() -> FastAPI:
     tokens = TokenStore.load(os.environ["AAB_TOKENS_FILE"])
     from .federation import federation_router  # Phase 3 endpoints
 
-    return create_app(plane, tokens, extra_routers=(federation_router(plane),))
+    return create_app(
+        plane,
+        tokens,
+        extra_routers=(federation_router(plane),),
+        admin_writes=os.environ.get("AAB_ADMIN_WRITES") == "1",
+        console_dir=os.environ.get("AAB_CONSOLE_DIR") or None,
+    )

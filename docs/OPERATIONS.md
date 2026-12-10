@@ -49,6 +49,8 @@ PDP:
 | `AAB_VAULT_ALLOW_HTTP=1` | Development only: allow http Vault |
 | `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
+| `AAB_ADMIN_WRITES=1` | Let operators enroll agents and apply proposed grants over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead |
+| `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
 
 PEP library (`PepClient.from_env`): `AAB_URL`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`,
 `AAB_TIMEOUT_S` (default 0.5), `AAB_OUTAGE_JOURNAL` (file for outage records).
@@ -62,6 +64,16 @@ own token (`aab token create gateway --roles pep`; restart the PDP to load it) s
 enforcement point asked. Only grant `attest_x509` to a PEP that terminates
 mTLS and verifies the client's X.509-SVID itself. Tokens are stored as SHA-256
 hashes only.
+
+## Console
+
+Open `http://127.0.0.1:8440/console/` and sign in with a token. The console shows what that
+token's roles allow: operators and auditors see decisions, stats, spend, freezes, the ledger and
+enforcement points; approvers see approval requests. The token stays in the page's memory only;
+reloading the page signs you out.
+
+Give each person their own `operator` or `approver` token: the ledger records the token's name as
+the human actor. Tokens are still created on the node (`aab token create`), never in the console.
 
 ## Day-2
 

@@ -85,6 +85,28 @@ def apply_proposal(doc: dict, agent_class: str, grant: dict, new_version: str | 
     return out
 
 
+def enroll_agent(doc: dict, agent_class: str, identities: Iterable[str], description: str = "", new_version: str | None = None) -> dict:
+    """A copy of the policy document with ``agent_class`` enrolled.
+
+    A new class starts in observe mode with no grant; for a class that is
+    already enrolled, the identities are added to its bindings.
+    """
+    out = copy.deepcopy(doc)
+    agents = out.get("agents") or {}
+    out["agents"] = agents
+    if agent_class in agents:
+        entry = agents[agent_class]
+        for i in identities:
+            if i not in entry["identities"]:
+                entry["identities"].append(i)
+    else:
+        agents[agent_class] = {"mode": "observe", "identities": list(identities)}
+        if description:
+            agents[agent_class]["description"] = description
+    out["policy_version"] = new_version or next_version(str(doc.get("policy_version", "")))
+    return out
+
+
 def next_version(current: str) -> str:
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if current.startswith(today + "."):

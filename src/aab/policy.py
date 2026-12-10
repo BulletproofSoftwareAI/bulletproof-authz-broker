@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -414,7 +415,14 @@ def load_policy(path: str | os.PathLike) -> Policy:
 def dump_policy(doc: dict, path: str | os.PathLike) -> None:
     """Validate then atomically write a policy document."""
     parse_policy(doc)  # never write a policy that would not load
+    write_policy_text(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+
+
+def write_policy_text(path: str | os.PathLike, text: str) -> None:
+    """Atomically replace the policy file (temp + rename), keeping its file mode."""
     p = Path(path)
     tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    tmp.write_text(text, encoding="utf-8")
+    if p.exists():
+        os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
     os.replace(tmp, p)

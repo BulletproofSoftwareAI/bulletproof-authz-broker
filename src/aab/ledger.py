@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS records_instance ON records(agent_instance, seq);
 CREATE INDEX IF NOT EXISTS records_class ON records(agent_class, seq);
+CREATE INDEX IF NOT EXISTS records_ts ON records(ts);
 CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records
     BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
@@ -244,6 +245,15 @@ class Ledger:
 
     def iter_kind(self, kind: str) -> Iterator[dict]:
         for row in self._db.execute("SELECT body FROM records WHERE kind=? ORDER BY seq", (kind,)):
+            yield json.loads(row[0])
+
+    def since(self, ts: str, kinds: tuple[str, ...] = ("decision", "control", "observation")) -> Iterator[dict]:
+        """Records with ``ts >= ts`` (ISO-8601 UTC, as written), in order."""
+        marks = ",".join("?" * len(kinds))
+        rows = self._db.execute(
+            f"SELECT body FROM records WHERE ts >= ? AND kind IN ({marks}) ORDER BY seq", (ts, *kinds)
+        ).fetchall()
+        for row in rows:
             yield json.loads(row[0])
 
     def spend_rows(self) -> Iterator[tuple[str, str, str, str, str]]:
