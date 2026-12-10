@@ -4,6 +4,54 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## 0.2.0 — 2026-12-10 — operator console
+
+The API the console needs, and the console route.
+
+### Added
+
+- `GET /v1/whoami` (any role): the caller's token name and roles, the node id, and whether admin
+  writes are on.
+- Read models for operators and auditors: `GET /v1/policy` (classes, modes, grants, credential
+  refs, federation peers), `GET /v1/stats?hours=` (per-hour allow/deny/escalate/would-deny counts,
+  denials by axis or reason, per class), `GET /v1/spend`, `GET /v1/freezes` (current freezes with
+  reason, actor and time), `GET /v1/peps` (per enforcement point, last 24 h), and
+  `GET /v1/ledger/export` (the ledger as streamed NDJSON, as `aab export`).
+- `GET /v1/tokens` (operator): token names, roles, an 8-hex hash prefix and when each was last
+  used since the PDP started. Never the token or its full hash.
+- Admin writes, off unless `AAB_ADMIN_WRITES=1`: `POST /v1/agents` (enroll, as `aab enroll`) and
+  `POST /v1/policy/propose/apply` (as `aab propose --apply`). Each validates, writes the policy
+  file atomically, activates it and records a control record naming the caller; if anything
+  fails, the previous file and policy stay. When off, they answer 403 with the equivalent CLI
+  command.
+- `/console`: the console's static files, same origin, with a strict Content-Security-Policy
+  (`default-src 'self'`, no inline script or style), `nosniff`, `no-referrer` and `no-store`.
+  Files come from the package directory `aab/console/`, or `AAB_CONSOLE_DIR`.
+
+### Fixed
+
+- `propose --apply` no longer drops escalation, tainted-content and time-window rules. The
+  proposal is merged into the existing grant (capabilities and reach are unions, the ceiling is
+  the higher one; time windows, escalation, tainted-content escalation and an existing budget are
+  kept). `GET /v1/policy/propose` returns that merged `result` and its `proposal_digest`; apply
+  (CLI and API) refuses if the grant it would write differs from the reviewed one.
+- Enrolling an identity that is already bound to another class is refused (`aab enroll` and
+  `POST /v1/agents`, 409): it would let an enforced agent name a new observe-mode class.
+- A policy activation writes its ledger record before it takes effect, so a ledger failure leaves
+  the previous policy active. A failed API write restores the previous file on any error.
+- Name and id patterns in policy validation no longer accept a trailing newline, and a rejected
+  agent class name is no longer echoed in the error.
+- Policy rewrites use a unique temp file, and `POST /v1/policy/reload` is serialized with the API
+  writes.
+
+### Changed
+
+- The policy file keeps its file mode when it is rewritten (`aab enroll`, `aab propose --apply`,
+  the new write endpoints).
+- Stats and enforcement-point counts are computed in SQL; proposals stream the class's records.
+- `aab enroll` and the enroll endpoint share one implementation (`aab.observe.enroll_agent`).
+- The ledger has an index on `ts` for time-window reads.
+
 ## 0.1.0 — 2026-12-09 — first release
 
 The agent authorization control plane (AAB), phases 0–3 of [docs/PRD.md](docs/PRD.md).

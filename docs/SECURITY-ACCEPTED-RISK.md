@@ -1,6 +1,6 @@
 # Accepted security risk — container image — bulletproof-authz-broker
 
-Generated 2026-12-09 by `image-risk.py` from `trivy image --severity HIGH,CRITICAL` on the release image.
+Generated 2026-12-10 by `image-risk.py` from `trivy image --severity HIGH,CRITICAL` on the release image.
 Base OS: debian 13.8.
 
 These HIGH/CRITICAL findings are in **base operating-system packages for which the distribution has published no fixed version**. They cannot be removed by upgrading. They are accepted until a fix ships; rebuilding the image picks the fix up automatically if the Dockerfile upgrades OS packages at build time (check that it does).

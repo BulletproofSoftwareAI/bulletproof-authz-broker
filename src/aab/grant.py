@@ -37,10 +37,10 @@ WILDCARD_VERB = "*"
 MINUTES_PER_WEEK = 7 * 24 * 60
 DAY_NAMES = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
-_CAP_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_][a-z0-9_-]*)*(\.\*)?$")
-_VERB_RE = re.compile(r"^(\*|[a-z0-9_][a-z0-9_-]{0,63})$")
-_REACH_LABEL_RE = re.compile(r"^[a-z0-9_][a-z0-9_.-]{0,127}$")
-_HOST_RE = re.compile(r"^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,62})?)(\.[a-z0-9_]([a-z0-9_-]{0,62})?)*$")
+_CAP_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]*(\.[a-z0-9_][a-z0-9_-]*)*(\.\*)?\Z")
+_VERB_RE = re.compile(r"^(\*|[a-z0-9_][a-z0-9_-]{0,63})\Z")
+_REACH_LABEL_RE = re.compile(r"^[a-z0-9_][a-z0-9_.-]{0,127}\Z")
+_HOST_RE = re.compile(r"^(\*\.)?([a-z0-9_]([a-z0-9_-]{0,62})?)(\.[a-z0-9_]([a-z0-9_-]{0,62})?)*\Z")
 
 
 class GrantError(ValueError):

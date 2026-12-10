@@ -28,6 +28,10 @@ version = { attr = "aab.__version__" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.package-data]
+# The console's static files (served at /console); the glob matches nothing if absent.
+aab = ["console/*.html", "console/*.css", "console/*.js", "console/*.svg", "console/*.png", "console/*.ico", "console/*.woff2"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 # Test-only: starlette prefers a different HTTP client for its TestClient.

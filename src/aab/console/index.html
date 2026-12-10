@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Authz Broker Console</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="console.css">
+<script src="console.js" defer></script>
+</head>
+<body>
+<noscript><p class="signin">The Authz Broker console needs JavaScript. Use the aab command on the node instead.</p></noscript>
+
+<div class="signin" id="signin" hidden>
+  <form id="signin-form" autocomplete="off" novalidate>
+    <div class="brand">
+      <svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true">
+        <path class="shield" d="M16 2.5 4.5 7v8.2c0 7.1 4.9 12.4 11.5 14.3 6.6-1.9 11.5-7.2 11.5-14.3V7L16 2.5Z"/>
+        <path class="shield-mark" d="M12.6 11.5 9.4 16l3.2 4.5M19.4 11.5l3.2 4.5-3.2 4.5"/>
+      </svg>
+      <div><b>Authz Broker</b><span>Agent authorization</span></div>
+    </div>
+    <div>
+      <h1>Sign in</h1>
+      <p class="muted sm m0 mt4">Use an operator, approver or auditor token for this node.</p>
+    </div>
+    <div class="field">
+      <label for="token-input">API token</label>
+      <input type="password" id="token-input" name="token" spellcheck="false" autocomplete="off" required>
+      <span class="hint">Create one on the node with <span class="mono">aab token create NAME --roles operator</span>. The console keeps it in this tab's memory only, so reloading the page signs you out.</span>
+    </div>
+    <p class="error m0" id="signin-error" role="alert" hidden></p>
+    <button class="btn primary" type="submit" id="signin-btn">Sign in</button>
+  </form>
+</div>
+
+<div class="shell" id="app" hidden>
+  <aside class="rail" aria-label="Console navigation">
+    <div class="brand">
+      <svg width="30" height="30" viewBox="0 0 32 32" aria-hidden="true">
+        <path class="shield" d="M16 2.5 4.5 7v8.2c0 7.1 4.9 12.4 11.5 14.3 6.6-1.9 11.5-7.2 11.5-14.3V7L16 2.5Z"/>
+        <path class="shield-mark" d="M12.6 11.5 9.4 16l3.2 4.5M19.4 11.5l3.2 4.5-3.2 4.5"/>
+      </svg>
+      <div><b>Authz Broker</b><span>Agent authorization</span></div>
+    </div>
+    <nav class="nav" id="nav"></nav>
+    <div class="rail-foot" id="rail-foot"></div>
+  </aside>
+  <div class="main">
+    <div class="offline" id="offline" role="alert" hidden></div>
+    <div class="nodebar" id="nodebar"></div>
+    <main class="view" id="view" tabindex="-1"></main>
+  </div>
+</div>
+<div id="overlay"></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>

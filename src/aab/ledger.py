@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS records (
 );
 CREATE INDEX IF NOT EXISTS records_instance ON records(agent_instance, seq);
 CREATE INDEX IF NOT EXISTS records_class ON records(agent_class, seq);
+CREATE INDEX IF NOT EXISTS records_ts ON records(ts);
 CREATE TRIGGER IF NOT EXISTS records_no_update BEFORE UPDATE ON records
     BEGIN SELECT RAISE(ABORT, 'ledger is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS records_no_delete BEFORE DELETE ON records
@@ -245,6 +246,46 @@ class Ledger:
     def iter_kind(self, kind: str) -> Iterator[dict]:
         for row in self._db.execute("SELECT body FROM records WHERE kind=? ORDER BY seq", (kind,)):
             yield json.loads(row[0])
+
+    def iter_class(self, agent_class: str, kind: str = "decision", batch: int = 1000) -> Iterator[dict]:
+        """One class's records of one kind, in order, read in batches (never all at once)."""
+        last = 0
+        while True:
+            rows = self._db.execute(
+                "SELECT seq, body FROM records WHERE agent_class=? AND kind=? AND seq > ? ORDER BY seq LIMIT ?",
+                (agent_class, kind, last, batch),
+            ).fetchall()
+            if not rows:
+                return
+            for seq, body in rows:
+                last = seq
+                yield json.loads(body)
+
+    def decision_counts(self, since: str) -> list[tuple]:
+        """Decisions with ``ts >= since`` counted in SQL.
+
+        Rows: ``(hour "YYYY-MM-DDTHH", decision, agent_class, failed_axis, reason, would_be, count)``.
+        """
+        return self._db.execute(
+            "SELECT substr(ts, 1, 13), decision, agent_class, json_extract(body, '$.failed_axis'),"
+            " json_extract(body, '$.reason'), json_extract(body, '$.would_be'), count(*)"
+            " FROM records WHERE kind = 'decision' AND ts >= ? GROUP BY 1, 2, 3, 4, 5, 6",
+            (since,),
+        ).fetchall()
+
+    def pep_counts(self, since: str) -> tuple[list[tuple], list[tuple]]:
+        """Per PEP name since ``since``: ``[(pep, decisions, last ts)]`` and ``[(pep, outages)]``."""
+        decisions = self._db.execute(
+            "SELECT json_extract(body, '$.pep'), count(*), max(ts) FROM records"
+            " WHERE kind = 'decision' AND ts >= ? GROUP BY 1",
+            (since,),
+        ).fetchall()
+        outages = self._db.execute(
+            "SELECT json_extract(body, '$.pep'), count(*) FROM records"
+            " WHERE kind = 'control' AND ts >= ? AND json_extract(body, '$.action.capability') = 'aab.outage' GROUP BY 1",
+            (since,),
+        ).fetchall()
+        return decisions, outages
 
     def spend_rows(self) -> Iterator[tuple[str, str, str, str, str]]:
         yield from self._db.execute("SELECT subject_class, currency, day, month, amount FROM spend")

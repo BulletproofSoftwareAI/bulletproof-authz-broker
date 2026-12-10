@@ -13,8 +13,11 @@ ledger whenever a policy is activated.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
+import stat
+import tempfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -40,9 +43,9 @@ from .grant import (
 
 DEFAULT_LEVELS = ("public", "internal", "confidential", "restricted")
 MODES = ("observe", "enforce")
-_AGENT_CLASS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$")
-_VERB_RE = re.compile(r"^(\*|[a-z0-9_][a-z0-9_-]{0,63})$")
-_CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+_AGENT_CLASS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}\Z")
+_VERB_RE = re.compile(r"^(\*|[a-z0-9_][a-z0-9_-]{0,63})\Z")
+_CURRENCY_RE = re.compile(r"^[A-Z]{3}\Z")
 
 
 class PolicyError(ValueError):
@@ -231,7 +234,7 @@ _TOP_KEYS = {
 
 
 def _validate_ref(ref: Any, where: str) -> str:
-    if not isinstance(ref, str) or not re.match(r"^(vault|vault\+post|dev)://[A-Za-z0-9_./-]{1,512}$", ref):
+    if not isinstance(ref, str) or not re.match(r"^(vault|vault\+post|dev)://[A-Za-z0-9_./-]{1,512}\Z", ref):
         raise PolicyError(f"{where}: credential ref must look like vault://<path>, vault+post://<path> or dev://<name>")
     if ".." in ref:
         raise PolicyError(f"{where}: credential ref may not contain '..'")
@@ -248,7 +251,7 @@ def parse_policy(doc: Any) -> Policy:
         not isinstance(levels_raw, list)
         or len(levels_raw) < 2
         or len(set(levels_raw)) != len(levels_raw)
-        or not all(isinstance(x, str) and re.match(r"^[a-z0-9_-]{1,64}$", x) for x in levels_raw)
+        or not all(isinstance(x, str) and re.match(r"^[a-z0-9_-]{1,64}\Z", x) for x in levels_raw)
     ):
         raise PolicyError("classification_levels must be a list of >= 2 distinct lower-case labels, least sensitive first")
     levels = tuple(levels_raw)
@@ -275,7 +278,11 @@ def parse_policy(doc: Any) -> Policy:
     for cls, a in agents_raw.items():
         where = f"agents.{cls}"
         if not isinstance(cls, str) or not _AGENT_CLASS_RE.match(cls):
-            raise PolicyError(f"{where}: invalid agent_class name")
+            # Never echo the rejected name: name the field and the rule only.
+            raise PolicyError(
+                "agents: an agent_class name must be 1-128 characters of letters, digits and _ . : / -,"
+                " starting with a letter or digit"
+            )
         _expect_keys(a, where, {"mode", "identities", "versions", "grant", "credentials", "description"}, {"identities"})
         mode = a.get("mode", "observe")
         if mode not in MODES:
@@ -317,7 +324,7 @@ def parse_policy(doc: Any) -> Policy:
     web = doc.get("web") or {}
     _expect_keys(web, "web", {"converter_url", "allowed_ports", "max_bytes", "timeout_s"})
     cu = web.get("converter_url")
-    if cu is not None and (not isinstance(cu, str) or not re.match(r"^https?://[^\s/@]+(/[^\s]*)?$", cu)):
+    if cu is not None and (not isinstance(cu, str) or not re.match(r"^https?://[^\s/@]+(/[^\s]*)?\Z", cu)):
         raise PolicyError("web.converter_url must be an http(s) URL without credentials")
     ports = web.get("allowed_ports", [80, 443])
     if not isinstance(ports, list) or not ports or not all(isinstance(x, int) and not isinstance(x, bool) and 1 <= x <= 65535 for x in ports):
@@ -414,7 +421,23 @@ def load_policy(path: str | os.PathLike) -> Policy:
 def dump_policy(doc: dict, path: str | os.PathLike) -> None:
     """Validate then atomically write a policy document."""
     parse_policy(doc)  # never write a policy that would not load
+    write_policy_text(path, yaml.safe_dump(doc, sort_keys=False, allow_unicode=True))
+
+
+def write_policy_text(path: str | os.PathLike, text: str) -> None:
+    """Atomically replace the policy file (unique temp file + rename), keeping its file mode.
+
+    The temp file is unique per call, so the CLI and the API never write the same one.
+    """
     p = Path(path)
-    tmp = p.with_name(p.name + ".tmp")
-    tmp.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
-    os.replace(tmp, p)
+    fd, tmp = tempfile.mkstemp(dir=p.parent, prefix=f".{p.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        if p.exists():
+            os.chmod(tmp, stat.S_IMODE(p.stat().st_mode))
+        os.replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise

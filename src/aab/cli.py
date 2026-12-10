@@ -138,27 +138,18 @@ def cmd_init(args: argparse.Namespace) -> None:
 
 
 def cmd_enroll(args: argparse.Namespace) -> None:
-    path = Path(args.policy)
-    doc = yaml.safe_load(path.read_text())
-    agents = doc.setdefault("agents", {}) or {}
-    doc["agents"] = agents
-    if args.agent_class in agents:
-        entry = agents[args.agent_class]
-        for i in args.identity:
-            if i not in entry["identities"]:
-                entry["identities"].append(i)
-    else:
-        agents[args.agent_class] = {"mode": "observe", "identities": list(args.identity)}
-        if args.description:
-            agents[args.agent_class]["description"] = args.description
-    from .observe import next_version
+    from .observe import EnrollError, enroll_agent
 
-    doc["policy_version"] = next_version(str(doc.get("policy_version", "")))
+    path = Path(args.policy)
+    try:
+        doc = enroll_agent(yaml.safe_load(path.read_text()), args.agent_class, args.identity, args.description)
+    except EnrollError as exc:
+        _die(f"enroll refused: {exc}")
     try:
         dump_policy(doc, path)
     except PolicyError as exc:
         _die(f"enroll would produce an invalid policy: {exc}")
-    print(json.dumps({"enrolled": args.agent_class, "mode": agents[args.agent_class]["mode"], "policy_version": doc["policy_version"]}))
+    print(json.dumps({"enrolled": args.agent_class, "mode": doc["agents"][args.agent_class]["mode"], "policy_version": doc["policy_version"]}))
     print("reload a running PDP with: aab reload", file=sys.stderr)
 
 
@@ -261,10 +252,12 @@ def cmd_propose(args: argparse.Namespace) -> None:
     if not args.apply:
         print("review, then re-run with --apply to switch this class to enforce", file=sys.stderr)
         return
-    from .observe import apply_proposal
+    from .observe import apply_proposal, proposal_digest
 
     path = Path(args.policy)
     doc = apply_proposal(yaml.safe_load(path.read_text()), args.agent_class, proposal["proposed_grant"])
+    if proposal_digest(doc["agents"][args.agent_class]["grant"]) != proposal["proposal_digest"]:
+        _die("the policy file differs from the one the PDP is running, so the result above is not what would be written; run aab reload and review again")
     dump_policy(doc, path)
     print(json.dumps(_call("POST", "/v1/policy/reload")))
 

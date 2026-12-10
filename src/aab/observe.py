@@ -21,7 +21,8 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Iterable
 
-from .policy import Policy
+from .canonical import digest
+from .policy import DEFAULT_LEVELS, Policy, _jsonable
 
 HARD_REASONS = {"identity not verified", "identity not bound to agent class", "frozen", "delegation chain invalid"}
 
@@ -75,12 +76,74 @@ def propose_grant(records: Iterable[dict], agent_class: str, policy: Policy) -> 
     }
 
 
+def merge_grant(existing: dict | None, proposed: dict, levels: Iterable[str]) -> dict:
+    """The grant to enforce: the existing grant widened only by what was observed.
+
+    Capabilities (verbs per capability) and reach are unions; the ceiling is
+    the higher of the two. Every safeguard already in the grant is kept as is:
+    time windows, escalation rules, tainted-content escalation and the budget
+    (the proposed budget is used only when there is none).
+    """
+    levels = list(levels)
+    out = copy.deepcopy(existing) if existing else {}
+    caps = out.get("capabilities") or {}
+    for cap, verbs in (proposed.get("capabilities") or {}).items():
+        have = list(caps.get(cap) or [])
+        caps[cap] = have + sorted(set(verbs) - set(have))
+    out["capabilities"] = caps
+    reach = list(out.get("reach") or [])
+    out["reach"] = reach + [r for r in proposed.get("reach") or [] if r not in reach]
+    ceilings = [c for c in (out.get("ceiling"), proposed.get("ceiling")) if c in levels]
+    if ceilings:
+        out["ceiling"] = max(ceilings, key=levels.index)
+    if out.get("budget") is None and proposed.get("budget") is not None:
+        out["budget"] = copy.deepcopy(proposed["budget"])
+    return out
+
+
 def apply_proposal(doc: dict, agent_class: str, grant: dict, new_version: str | None = None) -> dict:
-    """A copy of the policy document with ``grant`` applied and the class set to enforce."""
+    """A copy of the policy document with the proposed ``grant`` merged in and the class set to enforce."""
     out = copy.deepcopy(doc)
     agent = out["agents"][agent_class]
-    agent["grant"] = grant
+    agent["grant"] = merge_grant(agent.get("grant"), grant, out.get("classification_levels") or DEFAULT_LEVELS)
     agent["mode"] = "enforce"
+    out["policy_version"] = new_version or next_version(str(doc.get("policy_version", "")))
+    return out
+
+
+def proposal_digest(result: dict) -> str:
+    """What an operator reviews and approves: the digest of the grant that would be enforced."""
+    return digest(_jsonable(result))
+
+
+class EnrollError(ValueError):
+    """An enrollment the policy must refuse (never echoes the input)."""
+
+
+def enroll_agent(doc: dict, agent_class: str, identities: Iterable[str], description: str = "", new_version: str | None = None) -> dict:
+    """A copy of the policy document with ``agent_class`` enrolled.
+
+    A new class starts in observe mode with no grant; for a class that is
+    already enrolled, the identities are added to its bindings. An identity
+    already bound to another class is refused: otherwise an enforced agent
+    could name a new observe-mode class and escape its grant.
+    """
+    out = copy.deepcopy(doc)
+    agents = out.get("agents") or {}
+    out["agents"] = agents
+    identities = list(identities)
+    for other, entry in agents.items():
+        if other != agent_class and set(identities) & set((entry or {}).get("identities") or []):
+            raise EnrollError("identity is already bound to another agent class")
+    if agent_class in agents:
+        entry = agents[agent_class]
+        for i in identities:
+            if i not in entry["identities"]:
+                entry["identities"].append(i)
+    else:
+        agents[agent_class] = {"mode": "observe", "identities": list(identities)}
+        if description:
+            agents[agent_class]["description"] = description
     out["policy_version"] = new_version or next_version(str(doc.get("policy_version", "")))
     return out
 
