@@ -5,4 +5,4 @@ email, and federation all call the same decision core and write to the same
 signed, hash-chained ledger. See docs/PRD.md.
 """
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
