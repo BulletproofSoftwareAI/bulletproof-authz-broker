@@ -803,7 +803,9 @@ function grantLines(g, prefix) {
   ((g && g.reach) || []).forEach((r) => out.push([`reach`, r]));
   if (g && g.time) out.push(["time", JSON.stringify(g.time)]);
   if (g && g.budget) out.push(["budget", `${g.budget.limit} ${g.budget.currency} per ${g.budget.period}`]);
-  if (g && g.escalate && (g.escalate.above_amount || Object.keys(g.escalate.capabilities || {}).length)) out.push(["escalate", JSON.stringify(g.escalate)]);
+  // One line per escalation rule, so a field the server omits instead of sending as null compares equal.
+  if (g && g.escalate && g.escalate.above_amount != null) out.push(["escalate.above_amount", String(g.escalate.above_amount)]);
+  Object.entries((g && g.escalate && g.escalate.capabilities) || {}).forEach(([c, v]) => out.push([`escalate.capabilities.${c}`, `[${(v || []).join(", ")}]`]));
   if (g && (g.tainted_escalate || []).length) out.push(["tainted_escalate", `[${g.tainted_escalate.join(", ")}]`]);
   return out.map(([k, v]) => `${prefix}${k}: ${v}`);
 }
