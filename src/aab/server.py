@@ -38,7 +38,7 @@ from .ids import reference_id
 from .ledger import Ledger, now_iso
 from .logsafe import get_logger, lg
 from .models import DecideRequest
-from .observe import apply_proposal, enroll_agent, propose_grant
+from .observe import EnrollError, apply_proposal, enroll_agent, proposal_digest, propose_grant
 from .peers import PortableDecisionError, verify_portable_decision
 from .policy import PolicyError, dump_policy, write_policy_text
 from .siem import emitter_from_env
@@ -109,6 +109,8 @@ class EnrollBody(_Body):
 
 class ApplyBody(_Body):
     agent_class: str = Field(..., min_length=1, max_length=128)
+    # The digest of the "result" grant GET /v1/policy/propose showed the operator.
+    proposal_digest: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
 
 
 class OutageBody(_Body):
@@ -340,17 +342,25 @@ def create_app(
     @app.post("/v1/policy/reload")
     def reload_policy(caller: PepCaller = Depends(role("operator"))) -> dict:
         try:
-            p = plane.reload_policy(caller.name)
+            with policy_write_lock:
+                p = plane.reload_policy(caller.name)
         except (PolicyError, ValueError) as exc:
             # The previous policy stays active; the operator gets the reason.
             raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
         return {"policy_version": p.version, "policy_digest": p.digest}
 
+    def proposal_for(agent_class: str) -> dict:
+        """The proposal, plus the merged grant that applying it would enforce and that grant's digest."""
+        proposal = propose_grant(plane.ledger.iter_class(agent_class), agent_class, plane.policy)
+        doc = apply_proposal(plane.policy.raw, agent_class, proposal["proposed_grant"])
+        result = doc["agents"][agent_class]["grant"]
+        return {**proposal, "result": result, "proposal_digest": proposal_digest(result)}
+
     @app.get("/v1/policy/propose")
     def propose(agent_class: str = Query(..., max_length=128), _c: PepCaller = Depends(role("operator"))) -> dict:
         if plane.policy.agent(agent_class) is None:
             raise HTTPException(404, "agent class is not enrolled")
-        return propose_grant(plane.ledger.replay(agent_class=agent_class, limit=100000), agent_class, plane.policy)
+        return proposal_for(agent_class)
 
     # --- console read models ------------------------------------------------
 
@@ -365,8 +375,7 @@ def create_app(
     @app.get("/v1/stats")
     def stats(hours: int = Query(24, ge=1, le=168), _c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
         now = datetime.now(timezone.utc)  # ledger timestamps are wall-clock UTC
-        records = plane.ledger.since(views.window_start(now, hours), kinds=("decision",))
-        return views.stats_view(records, now, hours)
+        return views.stats_view(plane.ledger.decision_counts(views.window_start(now, hours)), now, hours)
 
     @app.get("/v1/spend")
     def spend(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
@@ -381,7 +390,7 @@ def create_app(
     def peps(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
         since = views.window_start(datetime.now(timezone.utc), 24)
         names = [e.name for e in tokens.entries if "pep" in e.roles]
-        return views.peps_view(names, plane.ledger.since(since, kinds=("decision", "control")))
+        return views.peps_view(names, *plane.ledger.pep_counts(since))
 
     @app.get("/v1/tokens")
     def tokens_read(_c: PepCaller = Depends(role("operator"))) -> dict:
@@ -418,23 +427,30 @@ def create_app(
         with policy_write_lock:
             path = plane.policy_path
             old_text = path.read_text(encoding="utf-8")
-            doc = mutate(yaml.safe_load(old_text))
+            doc = mutate(yaml.safe_load(old_text))  # may refuse (409) before anything is written
             try:
                 dump_policy(doc, path)
-            except PolicyError as exc:
-                raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
-            try:
                 return plane.reload_policy(actor)
-            except (PolicyError, ValueError) as exc:
-                write_policy_text(path, old_text)
-                raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
+            except BaseException as exc:
+                # Whatever failed (validation, I/O, the ledger), put the previous file back. The
+                # engine records before it swaps, so the previous policy is still the active one.
+                try:
+                    write_policy_text(path, old_text)
+                except OSError as restore_exc:
+                    logger.error("could not restore the policy file after a failed write: %s", lg(restore_exc, 500))
+                if isinstance(exc, (PolicyError, ValueError)):
+                    raise HTTPException(422, f"policy rejected; previous policy still active: {exc}") from None
+                raise
 
     @app.post("/v1/agents")
     def enroll(body: EnrollBody, caller: PepCaller = Depends(admin_writer("aab enroll <agent-class> --identity <binding>"))) -> dict:
         def mutate(doc: dict) -> dict:
             if body.agent_class in (doc.get("agents") or {}):
                 raise HTTPException(409, "agent class is already enrolled")
-            return enroll_agent(doc, body.agent_class, [body.identity], body.description or "")
+            try:
+                return enroll_agent(doc, body.agent_class, [body.identity], body.description or "")
+            except EnrollError as exc:
+                raise HTTPException(409, str(exc)) from None
 
         p = write_policy(mutate, caller.name)
         return {"policy_version": p.version, "agent_class": body.agent_class, "mode": p.agents[body.agent_class].mode}
@@ -443,14 +459,18 @@ def create_app(
     def apply(body: ApplyBody, caller: PepCaller = Depends(admin_writer("aab propose <agent-class> --apply"))) -> dict:
         if plane.policy.agent(body.agent_class) is None:
             raise HTTPException(404, "agent class is not enrolled")
-        proposal = propose_grant(plane.ledger.replay(agent_class=body.agent_class, limit=100000), body.agent_class, plane.policy)
+        proposal = propose_grant(plane.ledger.iter_class(body.agent_class), body.agent_class, plane.policy)
         if not proposal["observed_actions"]:
             raise HTTPException(409, "no observed activity for this class; there is nothing to build a grant from")
 
         def mutate(doc: dict) -> dict:
             if body.agent_class not in (doc.get("agents") or {}):
                 raise HTTPException(409, "the policy file no longer enrolls this class; reload and retry")
-            return apply_proposal(doc, body.agent_class, proposal["proposed_grant"])
+            out = apply_proposal(doc, body.agent_class, proposal["proposed_grant"])
+            # Enforce exactly what the operator reviewed, never something wider.
+            if proposal_digest(out["agents"][body.agent_class]["grant"]) != body.proposal_digest:
+                raise HTTPException(409, "the proposal changed since it was reviewed; review it again")
+            return out
 
         p = write_policy(mutate, caller.name)
         return {"policy_version": p.version, "agent_class": body.agent_class, "mode": p.agents[body.agent_class].mode}

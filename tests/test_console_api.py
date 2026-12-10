@@ -54,10 +54,10 @@ def _doc(research: Agent, writer: Agent) -> dict:
     }
 
 
-@pytest.fixture
-def env(tmp_path):
-    r, w, ghost = Agent("research", "research-1"), Agent("writer", "writer-1"), Agent("ghost")
-    plane = make_plane(tmp_path, _doc(r, w))
+def _build(tmp_path, agents=None, doc=None):
+    r, w, ghost = agents or (Agent("research", "research-1"), Agent("writer", "writer-1"), Agent("ghost"))
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    plane = make_plane(tmp_path, doc or _doc(r, w))
 
     def app(**kw):
         return TestClient(create_app(plane, _store(), **kw), raise_server_exceptions=False)
@@ -75,7 +75,16 @@ def env(tmp_path):
     decide(r, capability="db.write", verb="update")  # deny: capability
     decide(ghost)  # hard deny: not enrolled
     decide(w, capability="docs.read", verb="get")  # observe: allowed, would be denied
-    return {"client": client, "app": app, "plane": plane, "tmp": tmp_path}
+    return {"client": client, "app": app, "plane": plane, "tmp": tmp_path, "decide": decide, "agents": (r, w, ghost)}
+
+
+@pytest.fixture
+def env(tmp_path):
+    return _build(tmp_path)
+
+
+def _digest(c, cls="writer"):
+    return c.get("/v1/policy/propose", params={"agent_class": cls}, headers=H("op")).json()["proposal_digest"]
 
 
 READS = ["/v1/policy", "/v1/stats", "/v1/spend", "/v1/freezes", "/v1/peps", "/v1/ledger/export"]
@@ -239,24 +248,184 @@ def test_failed_activation_restores_the_file(env, monkeypatch):
     assert r.status_code == 422 and pol.read_text() == before and plane.policy.version == "test.1"
 
 
+ZERO = "sha256:" + "0" * 64
+
+
 def test_apply_proposal(env):
     c, plane = env["app"](admin_writes=True), env["plane"]
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer"}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c)}, headers=H("op"))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["mode"] == "enforce" and body["policy_version"] != "test.1"
     view = c.get("/v1/policy", headers=H("aud")).json()
     assert view["policy_version"] == body["policy_version"] == plane.policy.version
     assert view["agents"]["writer"]["mode"] == "enforce"
-    assert view["agents"]["writer"]["grant"]["capabilities"] == {"docs.read": ["get"]}
-    assert c.post("/v1/policy/propose/apply", json={"agent_class": "nobody"}, headers=H("op")).status_code == 404
+    # Merged into the existing grant: the observed capability is added, nothing is dropped.
+    assert view["agents"]["writer"]["grant"]["capabilities"] == {"docs.read": ["get"], "docs.write": ["update"]}
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "nobody", "proposal_digest": ZERO}, headers=H("op"))
+    assert r.status_code == 404
 
 
 def test_apply_needs_observed_activity(env):
     c = env["app"](admin_writes=True)
     c.post("/v1/agents", json={"agent_class": "triage", "identity": Agent("triage").did}, headers=H("op"))
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "triage"}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "triage", "proposal_digest": ZERO}, headers=H("op"))
     assert r.status_code == 409 and "no observed activity" in r.json()["detail"]
+
+
+# --- security review regressions ------------------------------------------------
+
+
+def test_identity_already_bound_elsewhere_is_refused(env, monkeypatch):
+    """Finding 1: an enforced agent's identity under a new observe class would escape its grant."""
+    c, pol = env["app"](admin_writes=True), env["tmp"] / "policy.yaml"
+    research = env["agents"][0]
+    before = pol.read_text()
+    r = c.post("/v1/agents", json={"agent_class": "loophole", "identity": research.did}, headers=H("op"))
+    assert r.status_code == 409 and r.json()["detail"] == "identity is already bound to another agent class"
+    assert research.did not in r.text and pol.read_text() == before
+    # The CLI goes through the same function and refuses the same way.
+    import argparse
+
+    from aab import cli
+
+    with pytest.raises(SystemExit):
+        cli.cmd_enroll(argparse.Namespace(policy=str(pol), agent_class="loophole", identity=[research.did], description=""))
+    assert pol.read_text() == before
+
+
+def test_apply_refuses_a_proposal_other_than_the_reviewed_one(env):
+    """Finding 2: apply enforces exactly the reviewed result, never a wider one."""
+    c, pol, plane = env["app"](admin_writes=True), env["tmp"] / "policy.yaml", env["plane"]
+    reviewed = _digest(c)
+    env["decide"](env["agents"][1], capability="docs.delete", verb="delete")  # new activity after review
+    before = pol.read_text()
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": reviewed}, headers=H("op"))
+    assert r.status_code == 409 and "review it again" in r.json()["detail"]
+    assert pol.read_text() == before and plane.policy.version == "test.1"
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": ZERO}, headers=H("op"))
+    assert r.status_code == 409
+    assert c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": "nope"}, headers=H("op")).status_code == 422
+
+
+def test_digest_covers_the_merged_result(env):
+    from aab.canonical import digest
+    from aab.policy import _jsonable
+
+    body = env["client"].get("/v1/policy/propose", params={"agent_class": "writer"}, headers=H("op")).json()
+    assert body["proposed_grant"]["capabilities"] == {"docs.read": ["get"]}
+    assert body["result"]["capabilities"] == {"docs.write": ["update"], "docs.read": ["get"]}
+    assert body["proposal_digest"] == digest(_jsonable(body["result"]))
+    assert body["proposal_digest"] != digest(_jsonable(body["proposed_grant"]))
+
+
+@pytest.mark.parametrize("failure", ["oserror", "ledger"])
+def test_failed_activation_leaves_no_partial_state(env, monkeypatch, failure):
+    """Finding 3: any failure during activation keeps the old file, the old policy and no record."""
+    from aab import engine
+    from aab.ledger import LedgerError
+
+    c, plane, pol = env["app"](admin_writes=True), env["plane"], env["tmp"] / "policy.yaml"
+    before, head = pol.read_text(), plane.ledger.head
+    if failure == "oserror":
+        monkeypatch.setattr(engine, "load_policy", lambda _p: (_ for _ in ()).throw(OSError("disk gone")))
+    else:
+        real = plane.ledger.append
+
+        def append(kind, body, *a, **kw):
+            if (body.get("action") or {}).get("capability") == "aab.policy.activate":
+                raise LedgerError("ledger is read-only")
+            return real(kind, body, *a, **kw)
+
+        monkeypatch.setattr(plane.ledger, "append", append)
+    r = c.post("/v1/agents", json={"agent_class": "triage", "identity": Agent("triage").did}, headers=H("op"))
+    assert r.status_code == 500 and r.json()["detail"] == "internal error" and "disk gone" not in r.text
+    assert pol.read_text() == before
+    assert plane.policy.version == "test.1" and "triage" not in plane.policy.agents
+    assert plane.ledger.head == head
+    assert not [p for p in env["tmp"].iterdir() if p.name.endswith(".tmp")]
+
+
+def test_trailing_newline_in_a_class_name_is_refused_without_echo(env):
+    """Findings 5 and 6: `$` let "name\\n" through; the 422 names the rule, not the input."""
+    c, pol = env["app"](admin_writes=True), env["tmp"] / "policy.yaml"
+    before = pol.read_text()
+    r = c.post("/v1/agents", json={"agent_class": "zq-sneaky\n", "identity": Agent("x").did}, headers=H("op"))
+    assert r.status_code == 422 and "agent_class name must be" in r.json()["detail"]
+    assert "zq-sneaky" not in r.text and pol.read_text() == before
+
+
+def test_stats_sql_counts_match_per_record_counts(tmp_path):
+    """Finding 4: stats are counted in SQL; they must equal a count over every record."""
+    env = _build(tmp_path)
+    r, w, ghost = env["agents"]
+    for i in range(30):
+        env["decide"]([r, w, ghost][i % 3], capability=["db.read", "db.write", "docs.read", "x.y"][i % 4], verb="get")
+    expect = {"allow": 0, "deny": 0, "escalate": 0, "would_deny": 0}
+    deny_by, by_class = {}, {}
+    from aab.views import deny_key
+
+    for rec in env["plane"].ledger.iter_all():
+        if rec["kind"] != "decision":
+            continue
+        d = rec["decision"]
+        expect[d] += 1
+        expect["would_deny"] += d == "allow" and rec.get("would_be") == "deny"
+        if d == "deny":
+            k = deny_key(rec.get("failed_axis"), rec.get("reason"))
+            deny_by[k] = deny_by.get(k, 0) + 1
+        cls = by_class.setdefault(rec["principal"]["agent_class"], {"allow": 0, "deny": 0, "escalate": 0})
+        cls[d] += 1
+    body = env["client"].get("/v1/stats?hours=168", headers=H("op")).json()
+    assert body["totals"] == expect and body["deny_by"] == deny_by and body["by_class"] == by_class
+    assert sum(b["allow"] + b["deny"] + b["escalate"] for b in body["buckets"]) == 35
+
+
+def _merge_doc(r, w):
+    doc = _doc(r, w)
+    doc["agents"]["writer"]["grant"] = {
+        "capabilities": {"docs.write": ["update"]},
+        "ceiling": "internal",
+        "reach": ["internal"],
+        "time": {"windows": [{"days": ["mon", "tue", "wed", "thu", "fri"], "hours": "07:00-19:00"}]},
+        "budget": {"limit": "50", "currency": "EUR", "period": "day"},
+        "escalate": {"above_amount": "20", "capabilities": {"email.send": ["send"]}},
+        "tainted_escalate": ["email.send"],
+    }
+    return doc
+
+
+def test_apply_keeps_every_safeguard(tmp_path):
+    """Finding 8: applying a proposal must never drop escalation, tainted-content, time or budget rules."""
+    r, w, ghost = Agent("research", "research-1"), Agent("writer", "writer-1"), Agent("ghost")
+    env = _build(tmp_path, (r, w, ghost), _merge_doc(r, w))
+    c = env["app"](admin_writes=True)
+    res = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c)}, headers=H("op"))
+    assert res.status_code == 200, res.text
+    g = yaml.safe_load((tmp_path / "policy.yaml").read_text())["agents"]["writer"]["grant"]
+    assert g["capabilities"] == {"docs.write": ["update"], "docs.read": ["get"]}
+    assert g["time"] == {"windows": [{"days": ["mon", "tue", "wed", "thu", "fri"], "hours": "07:00-19:00"}]}
+    assert g["escalate"] == {"above_amount": "20", "capabilities": {"email.send": ["send"]}}
+    assert g["tainted_escalate"] == ["email.send"]
+    assert g["budget"] == {"limit": "50", "currency": "EUR", "period": "day"}
+    assert g["ceiling"] == "internal" and g["reach"] == ["internal"]
+
+
+def test_cli_and_api_write_identical_policy_files(tmp_path, monkeypatch):
+    import argparse
+
+    from aab import cli
+
+    agents = (Agent("research", "research-1"), Agent("writer", "writer-1"), Agent("ghost"))
+    doc = _merge_doc(agents[0], agents[1])
+    a, b = _build(tmp_path / "cli", agents, doc), _build(tmp_path / "api", agents, doc)
+    ca = a["app"](admin_writes=True)
+    monkeypatch.setattr(cli, "_call", lambda method, path, **kw: ca.request(method, path, headers=H("op"), **kw).json())
+    cli.cmd_propose(argparse.Namespace(agent_class="writer", apply=True, policy=str(tmp_path / "cli" / "policy.yaml")))
+    cb = b["app"](admin_writes=True)
+    assert cb.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(cb)}, headers=H("op")).status_code == 200
+    assert (tmp_path / "cli" / "policy.yaml").read_text() == (tmp_path / "api" / "policy.yaml").read_text()
+    assert a["plane"].policy.version == b["plane"].policy.version != "test.1"
 
 
 # --- the console route ----------------------------------------------------------

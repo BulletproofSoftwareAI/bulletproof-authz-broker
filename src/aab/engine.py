@@ -151,16 +151,18 @@ class ControlPlane:
                         " (AAB_ALLOW_DEV_CREDENTIALS=1 for development only)"
                     )
         with self._lock:
+            # Record first, then swap: if the ledger write fails, the previous
+            # policy stays active and no policy is ever active without its record.
+            self.ledger.append(
+                "control",
+                {
+                    "action": {"capability": "aab.policy.activate", "verb": "activate"},
+                    "policy_version": policy.version,
+                    "detail": {"policy_digest": policy.digest, "agents": sorted(policy.agents)},
+                    "human_actor": actor,
+                },
+            )
             self.policy, self.verifier, self.peers = policy, verifier, peers
-        self.ledger.append(
-            "control",
-            {
-                "action": {"capability": "aab.policy.activate", "verb": "activate"},
-                "policy_version": policy.version,
-                "detail": {"policy_digest": policy.digest, "agents": sorted(policy.agents)},
-                "human_actor": actor,
-            },
-        )
         logger.info("policy %s activated (%s)", lg(policy.version), policy.digest)
 
     def reload_policy(self, actor: str) -> Policy:

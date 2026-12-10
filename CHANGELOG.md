@@ -28,10 +28,27 @@ The API the console needs, and the console route.
   (`default-src 'self'`, no inline script or style), `nosniff`, `no-referrer` and `no-store`.
   Files come from the package directory `aab/console/`, or `AAB_CONSOLE_DIR`.
 
+### Fixed
+
+- `propose --apply` no longer drops escalation, tainted-content and time-window rules. The
+  proposal is merged into the existing grant (capabilities and reach are unions, the ceiling is
+  the higher one; time windows, escalation, tainted-content escalation and an existing budget are
+  kept). `GET /v1/policy/propose` returns that merged `result` and its `proposal_digest`; apply
+  (CLI and API) refuses if the grant it would write differs from the reviewed one.
+- Enrolling an identity that is already bound to another class is refused (`aab enroll` and
+  `POST /v1/agents`, 409): it would let an enforced agent name a new observe-mode class.
+- A policy activation writes its ledger record before it takes effect, so a ledger failure leaves
+  the previous policy active. A failed API write restores the previous file on any error.
+- Name and id patterns in policy validation no longer accept a trailing newline, and a rejected
+  agent class name is no longer echoed in the error.
+- Policy rewrites use a unique temp file, and `POST /v1/policy/reload` is serialized with the API
+  writes.
+
 ### Changed
 
 - The policy file keeps its file mode when it is rewritten (`aab enroll`, `aab propose --apply`,
   the new write endpoints).
+- Stats and enforcement-point counts are computed in SQL; proposals stream the class's records.
 - `aab enroll` and the enroll endpoint share one implementation (`aab.observe.enroll_agent`).
 - The ledger has an index on `ts` for time-window reads.
 

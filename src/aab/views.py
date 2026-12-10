@@ -74,15 +74,19 @@ def _hour_floor(t: datetime) -> datetime:
     return t.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
 
 
-def deny_key(rec: dict) -> str:
+def deny_key(failed_axis: str | None, reason: str | None) -> str:
     """Why a decision was denied: the failed grant axis, else the reason's key."""
-    if rec.get("failed_axis"):
-        return rec["failed_axis"]
-    return _REASON_KEYS.get(rec.get("reason") or "", "other")
+    if failed_axis:
+        return failed_axis
+    return _REASON_KEYS.get(reason or "", "other")
 
 
-def stats_view(records: Iterable[dict], now: datetime, hours: int) -> dict:
-    """Counts per UTC hour for the last ``hours`` hours (current hour included)."""
+def stats_view(counts: Iterable[tuple], now: datetime, hours: int) -> dict:
+    """Counts per UTC hour for the last ``hours`` hours (current hour included).
+
+    ``counts`` are :meth:`aab.ledger.Ledger.decision_counts` rows, so nothing
+    here holds more than one row per (hour, outcome, class, axis, reason).
+    """
     first = _hour_floor(now) - timedelta(hours=hours - 1)
     buckets = [
         {"hour": (first + timedelta(hours=i)).strftime("%Y-%m-%dT%H:00:00Z"), "allow": 0, "deny": 0, "escalate": 0, "would_deny": 0}
@@ -92,26 +96,22 @@ def stats_view(records: Iterable[dict], now: datetime, hours: int) -> dict:
     totals = {"allow": 0, "deny": 0, "escalate": 0, "would_deny": 0}
     deny_by: dict[str, int] = {}
     by_class: dict[str, dict[str, int]] = {}
-    for rec in records:
-        if rec.get("kind") != "decision":
-            continue
-        outcome = rec.get("decision")
+    for hour, outcome, cls, failed_axis, reason, would_be, n in counts:
         if outcome not in ("allow", "deny", "escalate"):
             continue
-        b = index.get(str(rec.get("ts", ""))[:13] + ":00:00Z")
+        b = index.get(f"{hour}:00:00Z")
         if b is None:
             continue
-        b[outcome] += 1
-        totals[outcome] += 1
-        if outcome == "allow" and rec.get("would_be") == "deny":
-            b["would_deny"] += 1
-            totals["would_deny"] += 1
+        b[outcome] += n
+        totals[outcome] += n
+        if outcome == "allow" and would_be == "deny":
+            b["would_deny"] += n
+            totals["would_deny"] += n
         if outcome == "deny":
-            k = deny_key(rec)
-            deny_by[k] = deny_by.get(k, 0) + 1
-        cls = (rec.get("principal") or {}).get("agent_class") or "unknown"
-        c = by_class.setdefault(cls, {"allow": 0, "deny": 0, "escalate": 0})
-        c[outcome] += 1
+            k = deny_key(failed_axis, reason)
+            deny_by[k] = deny_by.get(k, 0) + n
+        c = by_class.setdefault(cls or "unknown", {"allow": 0, "deny": 0, "escalate": 0})
+        c[outcome] += n
     return {
         "window_hours": hours,
         "since": first.strftime("%Y-%m-%dT%H:00:00Z"),
@@ -177,19 +177,22 @@ def freezes_view(control_records: Iterable[dict], frozen_classes: set[str], froz
     }
 
 
-def peps_view(pep_token_names: Iterable[str], records: Iterable[dict]) -> dict:
-    """Per enforcement point, over the records given (the last 24 hours)."""
-    peps: dict[str, dict] = {n: {"name": n, "last_decision_at": None, "decisions_24h": 0, "outages_24h": 0} for n in pep_token_names}
-    for rec in records:
-        name = rec.get("pep")
-        if not name:
-            continue
-        p = peps.setdefault(name, {"name": name, "last_decision_at": None, "decisions_24h": 0, "outages_24h": 0})
-        if rec.get("kind") == "decision":
-            p["decisions_24h"] += 1
-            p["last_decision_at"] = rec.get("ts")
-        elif (rec.get("action") or {}).get("capability") == "aab.outage":
-            p["outages_24h"] += 1
+def peps_view(pep_token_names: Iterable[str], decisions: Iterable[tuple], outages: Iterable[tuple]) -> dict:
+    """Per enforcement point, from :meth:`aab.ledger.Ledger.pep_counts` (the last 24 hours)."""
+    peps: dict[str, dict] = {}
+
+    def entry(name: str) -> dict:
+        return peps.setdefault(name, {"name": name, "last_decision_at": None, "decisions_24h": 0, "outages_24h": 0})
+
+    for n in pep_token_names:
+        entry(n)
+    for name, n, last in decisions:
+        if name:
+            e = entry(name)
+            e["decisions_24h"], e["last_decision_at"] = n, last
+    for name, n in outages:
+        if name:
+            entry(name)["outages_24h"] = n
     return {"peps": [peps[n] for n in sorted(peps)]}
 
 

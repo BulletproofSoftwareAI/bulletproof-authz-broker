@@ -115,8 +115,11 @@ exist for development and are refused unless `AAB_ALLOW_DEV_CREDENTIALS=1`.
 New classes start in `observe`. `aab propose <class>` (or
 `GET /v1/policy/propose`) builds the smallest grant that would have allowed
 the observed soft-denied activity (identity, binding, chain and frozen denials
-are never turned into grants), and `--apply` writes it, sets `enforce` and
-bumps `policy_version`, then reloads. A reload that fails validation keeps the
+are never turned into grants), and `--apply` merges it into the existing grant
+(capabilities and reach are unions, the higher ceiling wins; time windows,
+escalation rules and an existing budget are kept), sets `enforce` and bumps
+`policy_version`, then reloads. The proposal carries the digest of that merged
+result, and apply refuses if what it would write differs from what was reviewed. A reload that fails validation keeps the
 previous policy.
 
 ## PEP library and adapters
