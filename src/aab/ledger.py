@@ -103,7 +103,13 @@ class LedgerError(RuntimeError):
 
 
 class Ledger:
-    """Thread-safe; one writer at a time (the chain is a total order)."""
+    """Thread-safe; one writer at a time (the chain is a total order).
+
+    One SQLite connection is shared by every thread (the server runs sync
+    endpoints in a threadpool), so every statement on it, reads included, runs
+    under ``self._lock``. Iterators fetch bounded batches under the lock and
+    yield outside it, so a slow or abandoned consumer never blocks writers.
+    """
 
     def __init__(self, path: str | Path, key: SigningKey, synchronous: str = "FULL"):
         self.path = str(path)
@@ -125,22 +131,26 @@ class Ledger:
             raise LedgerError(
                 f"ledger at {self.path} was signed by key {signer}; the configured key is {key.kid}"
             )
-        row = self._db.execute("SELECT seq, hash FROM records ORDER BY seq DESC LIMIT 1").fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT seq, hash FROM records ORDER BY seq DESC LIMIT 1").fetchone()
         self._seq, self._head = (row[0], row[1]) if row else (0, GENESIS_HASH)
         self._listeners: list[Any] = []
 
     # --- meta -------------------------------------------------------------
 
     def _meta(self, key: str) -> Optional[str]:
-        row = self._db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        with self._lock:
+            row = self._db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
         return row[0] if row else None
 
     def _set_meta(self, key: str, value: str) -> None:
-        self._db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", (key, value))
 
     @property
     def head(self) -> tuple[int, str]:
-        return self._seq, self._head
+        with self._lock:  # seq and hash from the same append, never one of each
+            return self._seq, self._head
 
     # --- writing ----------------------------------------------------------
 
@@ -207,26 +217,35 @@ class Ledger:
 
     # --- reading ----------------------------------------------------------
 
+    def _fetchall(self, sql: str, args: tuple = ()) -> list[tuple]:
+        """Run one read to completion under the connection lock."""
+        with self._lock:
+            return self._db.execute(sql, args).fetchall()
+
+    def _fetchone(self, sql: str, args: tuple = ()) -> Optional[tuple]:
+        with self._lock:
+            return self._db.execute(sql, args).fetchone()
+
     def get(self, record_id: str) -> Optional[dict]:
-        row = self._db.execute("SELECT body FROM records WHERE record_id=?", (record_id,)).fetchone()
+        row = self._fetchone("SELECT body FROM records WHERE record_id=?", (record_id,))
         return json.loads(row[0]) if row else None
 
     def tail(self, after_seq: int = 0, limit: int = 100) -> list[dict]:
-        rows = self._db.execute(
+        rows = self._fetchall(
             "SELECT body FROM records WHERE seq > ? ORDER BY seq LIMIT ?", (after_seq, max(1, min(limit, 1000)))
-        ).fetchall()
+        )
         return [json.loads(r[0]) for r in rows]
 
     def replay(self, *, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, limit: int = 1000) -> list[dict]:
         """Every record for a principal, in order (decisions and control records naming it)."""
         if agent_instance:
-            rows = self._db.execute(
+            rows = self._fetchall(
                 "SELECT body FROM records WHERE agent_instance=? ORDER BY seq LIMIT ?", (agent_instance, limit)
-            ).fetchall()
+            )
         elif agent_class:
-            rows = self._db.execute(
+            rows = self._fetchall(
                 "SELECT body FROM records WHERE agent_class=? ORDER BY seq LIMIT ?", (agent_class, limit)
-            ).fetchall()
+            )
         else:
             raise LedgerError("replay needs agent_instance or agent_class")
         return [json.loads(r[0]) for r in rows]
@@ -234,27 +253,34 @@ class Ledger:
     def iter_all(self, batch: int = 1000) -> Iterator[dict]:
         last = 0
         while True:
-            rows = self._db.execute(
-                "SELECT seq, body FROM records WHERE seq > ? ORDER BY seq LIMIT ?", (last, batch)
-            ).fetchall()
+            rows = self._fetchall("SELECT seq, body FROM records WHERE seq > ? ORDER BY seq LIMIT ?", (last, batch))
             if not rows:
                 return
             for seq, body in rows:
                 last = seq
                 yield json.loads(body)
 
-    def iter_kind(self, kind: str) -> Iterator[dict]:
-        for row in self._db.execute("SELECT body FROM records WHERE kind=? ORDER BY seq", (kind,)):
-            yield json.loads(row[0])
+    def iter_kind(self, kind: str, batch: int = 1000) -> Iterator[dict]:
+        """One kind's records, in order, read in batches (never all at once)."""
+        last = 0
+        while True:
+            rows = self._fetchall(
+                "SELECT seq, body FROM records WHERE kind=? AND seq > ? ORDER BY seq LIMIT ?", (kind, last, batch)
+            )
+            if not rows:
+                return
+            for seq, body in rows:
+                last = seq
+                yield json.loads(body)
 
     def iter_class(self, agent_class: str, kind: str = "decision", batch: int = 1000) -> Iterator[dict]:
         """One class's records of one kind, in order, read in batches (never all at once)."""
         last = 0
         while True:
-            rows = self._db.execute(
+            rows = self._fetchall(
                 "SELECT seq, body FROM records WHERE agent_class=? AND kind=? AND seq > ? ORDER BY seq LIMIT ?",
                 (agent_class, kind, last, batch),
-            ).fetchall()
+            )
             if not rows:
                 return
             for seq, body in rows:
@@ -266,29 +292,41 @@ class Ledger:
 
         Rows: ``(hour "YYYY-MM-DDTHH", decision, agent_class, failed_axis, reason, would_be, count)``.
         """
-        return self._db.execute(
+        return self._fetchall(
             "SELECT substr(ts, 1, 13), decision, agent_class, json_extract(body, '$.failed_axis'),"
             " json_extract(body, '$.reason'), json_extract(body, '$.would_be'), count(*)"
             " FROM records WHERE kind = 'decision' AND ts >= ? GROUP BY 1, 2, 3, 4, 5, 6",
             (since,),
-        ).fetchall()
+        )
 
     def pep_counts(self, since: str) -> tuple[list[tuple], list[tuple]]:
         """Per PEP name since ``since``: ``[(pep, decisions, last ts)]`` and ``[(pep, outages)]``."""
-        decisions = self._db.execute(
-            "SELECT json_extract(body, '$.pep'), count(*), max(ts) FROM records"
-            " WHERE kind = 'decision' AND ts >= ? GROUP BY 1",
-            (since,),
-        ).fetchall()
-        outages = self._db.execute(
-            "SELECT json_extract(body, '$.pep'), count(*) FROM records"
-            " WHERE kind = 'control' AND ts >= ? AND json_extract(body, '$.action.capability') = 'aab.outage' GROUP BY 1",
-            (since,),
-        ).fetchall()
+        with self._lock:  # both counts from the same ledger state
+            decisions = self._fetchall(
+                "SELECT json_extract(body, '$.pep'), count(*), max(ts) FROM records"
+                " WHERE kind = 'decision' AND ts >= ? GROUP BY 1",
+                (since,),
+            )
+            outages = self._fetchall(
+                "SELECT json_extract(body, '$.pep'), count(*) FROM records"
+                " WHERE kind = 'control' AND ts >= ? AND json_extract(body, '$.action.capability') = 'aab.outage' GROUP BY 1",
+                (since,),
+            )
         return decisions, outages
 
-    def spend_rows(self) -> Iterator[tuple[str, str, str, str, str]]:
-        yield from self._db.execute("SELECT subject_class, currency, day, month, amount FROM spend")
+    def spend_rows(self, batch: int = 1000) -> Iterator[tuple[str, str, str, str, str]]:
+        """Every spend row in insertion order, read in batches (the table is append-only)."""
+        last = 0
+        while True:
+            rows = self._fetchall(
+                "SELECT rowid, subject_class, currency, day, month, amount FROM spend WHERE rowid > ? ORDER BY rowid LIMIT ?",
+                (last, batch),
+            )
+            if not rows:
+                return
+            for row in rows:
+                last = row[0]
+                yield row[1:]
 
     def verify(self) -> dict:
         return verify_records(self.iter_all(), self.key.public)
@@ -304,11 +342,11 @@ class Ledger:
             )
 
     def get_escalation(self, escalation_id: str) -> Optional[dict]:
-        row = self._db.execute(
+        row = self._fetchone(
             "SELECT escalation_id, created_at, expires_at, record_id, fingerprint, summary, status, decided_by, decided_at, used_by"
             " FROM escalations WHERE escalation_id=?",
             (escalation_id,),
-        ).fetchone()
+        )
         if not row:
             return None
         keys = ("escalation_id", "created_at", "expires_at", "record_id", "fingerprint", "summary", "status", "decided_by", "decided_at", "used_by")
@@ -323,8 +361,9 @@ class Ledger:
             q += " WHERE status=?"
             args = (status,)
         q += " ORDER BY created_at LIMIT ?"
-        ids = [r[0] for r in self._db.execute(q, args + (limit,)).fetchall()]
-        return [e for e in (self.get_escalation(i) for i in ids) if e]
+        with self._lock:  # the ids and their rows from the same state
+            ids = [r[0] for r in self._fetchall(q, args + (limit,))]
+            return [e for e in (self.get_escalation(i) for i in ids) if e]
 
     def transition_escalation(self, escalation_id: str, from_status: str, to_status: str, *, actor: Optional[str] = None, used_by: Optional[str] = None) -> bool:
         """Compare-and-set; True if this call made the transition."""
@@ -350,7 +389,8 @@ class Ledger:
                 return False
 
     def close(self) -> None:
-        self._db.close()
+        with self._lock:
+            self._db.close()
 
 
 def verify_records(records: Iterable[dict], public: ed25519.Ed25519PublicKey) -> dict:
