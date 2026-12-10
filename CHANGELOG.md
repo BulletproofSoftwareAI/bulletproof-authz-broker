@@ -4,6 +4,20 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## Unreleased
+
+### Fixed
+
+- `reconstruct()` (federation, `aab reconstruct`) now lists every parent step before its
+  children. It sorted steps by `(ts, decision_id)`, but `ts` has millisecond precision, so two
+  decisions in the same millisecond fell back to the random part of their ULIDs and a child could
+  be listed before its parent (a clock running behind on another node did the same). Steps are now
+  in topological order over their parent links; `(ts, decision_id)` only breaks ties among steps
+  that are ready at the same time, so the order is deterministic. A step whose parent is in no
+  trail is ready from the start, and `root` and `missing` are unchanged. This is the intermittent failure of
+  `test_interaction_reconstructable_from_both_ledgers` that PRs #4 and #5 (0.2.1) noted as a known
+  flake; the bug was present since 0.1.0.
+
 ## 0.2.1 — 2026-12-10 — ledger read lock, dependency cooldown
 
 A race fix, and the five pins that were younger than the 14-day dependency cooldown moved

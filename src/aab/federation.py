@@ -34,6 +34,7 @@ card proves identity; its ceiling bounds it; the local grant authorizes.
 
 from __future__ import annotations
 
+import heapq
 import json
 import threading
 from collections import defaultdict
@@ -381,7 +382,8 @@ def reconstruct(trails: dict[str, Iterable[dict]], decision_id: str) -> dict:
 
     Returns ``{"root": id, "steps": [...], "missing": [...]}`` where steps are
     every decision linked to ``decision_id`` through delegation links, on any
-    node, ordered by time, each naming the node that recorded it.
+    node, each parent before its children (then by time), each naming the
+    node that recorded it.
     """
     index: dict[str, tuple[str, dict]] = {}
     for node_id, records in trails.items():
@@ -453,8 +455,37 @@ def reconstruct(trails: dict[str, Iterable[dict]], decision_id: str) -> dict:
             }
         )
         stack.extend(children.get(did, []))
-    steps.sort(key=lambda s: (s["ts"] or "", s["decision_id"]))
-    return {"root": root, "steps": steps, "missing": missing}
+    return {"root": root, "steps": _causal_order(steps), "missing": missing}
+
+
+def _causal_order(steps: list[dict]) -> list[dict]:
+    """Order steps so every parent comes before its children.
+
+    ``ts`` has millisecond precision and ids are ULIDs, so two decisions in
+    the same millisecond would otherwise fall back to the random part of their
+    ids (and clocks on two nodes can disagree outright). This is a topological
+    sort over the parent links; ``(ts, decision_id)`` only breaks ties among
+    steps that are ready at the same time, so the order is deterministic. A
+    step whose parent is not among the steps (missing from every trail) is
+    ready from the start.
+    """
+    by_id = {s["decision_id"]: s for s in steps}
+    kids: dict[str, list[str]] = defaultdict(list)
+    ready: list[tuple[str, str]] = []
+    for s in steps:
+        if s["parent"] in by_id:
+            kids[s["parent"]].append(s["decision_id"])
+        else:
+            heapq.heappush(ready, (s["ts"] or "", s["decision_id"]))
+    out: list[dict] = []
+    while ready:
+        _, did = heapq.heappop(ready)
+        out.append(by_id[did])
+        for kid in kids.get(did, ()):
+            heapq.heappush(ready, (by_id[kid]["ts"] or "", kid))
+    if len(out) != len(steps):  # each step has one parent link, so only a cycle lands here
+        raise FederationError("delegation links form a cycle across trails")
+    return out
 
 
 def load_export(path: str) -> list[dict]:

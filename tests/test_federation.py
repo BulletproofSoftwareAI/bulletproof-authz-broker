@@ -16,6 +16,7 @@ from aab.cards import issue_card
 from aab.crypto import SigningKey
 from aab.engine import ControlPlane
 from aab.federation import Federation, FederationError, federation_router, make_report, reconstruct
+from aab.ledger import Ledger
 from aab.peers import PortableDecisionError, verify_portable_decision
 from aab.server import create_app
 from helpers import PEP, VERSION, Agent, make_plane
@@ -335,3 +336,100 @@ def test_interaction_reconstructable_from_both_ledgers(nodes):
     bad[-1]["decision"] = "deny"
     with pytest.raises(FederationError, match="does not verify"):
         reconstruct({nodes["a"].node_id: bad, nodes["b"].node_id: trails[nodes["b"].node_id]}, b_dec["decision_id"])
+
+
+# --- step order: parents before children, whatever the clock says ------------------
+
+TS = "2026-12-10T12:00:00.000Z"
+BEHIND = "2026-12-10T11:59:59.000Z"  # a node whose clock runs a second slow
+
+
+def _dcn(tail: str) -> str:
+    """A decision id in one fixed millisecond: ids differ only in the random part."""
+    return "dcn_01M9GV1N5B" + tail * 16
+
+
+@pytest.fixture
+def ledgers(tmp_path):
+    out = {n: Ledger(tmp_path / f"{n}.db", SigningKey.generate()) for n in ("a", "b", "c")}
+    yield out
+    for led in out.values():
+        led.close()
+
+
+def _did(led) -> str:
+    return led.key.did
+
+
+def _record(led, did, chain=(), on=(), ts=TS):
+    """Append a decision whose delegation chain is ``chain`` (oldest first), recorded on the nodes ``on``."""
+    body = {"decision_id": did, "ts": ts, "decision": "allow", "delegation_chain": list(chain), "delegation_nodes": [_did(x) for x in on]}
+    led.append("decision", body)
+
+
+def _trails(ledgers):
+    return {_did(led): list(led.iter_all()) for led in ledgers.values()}
+
+
+def _assert_parents_first(steps):
+    pos = {s["decision_id"]: i for i, s in enumerate(steps)}
+    for s in steps:
+        if s["parent"] in pos:
+            assert pos[s["parent"]] < pos[s["decision_id"]], f"{s['decision_id']} sorted before its parent {s['parent']}"
+
+
+def test_same_millisecond_child_sorts_after_parent(ledgers):
+    # The child's random ULID part sorts before the parent's and both carry the same
+    # ts, so a plain (ts, decision_id) sort puts the child first.
+    a, b = ledgers["a"], ledgers["b"]
+    parent, child = _dcn("Z"), _dcn("0")
+    assert child < parent
+    _record(a, parent)
+    _record(b, child, [parent], [a])
+    trails = _trails(ledgers)
+    for start in (child, parent):
+        out = reconstruct(trails, start)
+        assert out["root"] == parent and out["missing"] == []
+        assert [(s["node_id"], s["decision_id"]) for s in out["steps"]] == [(_did(a), parent), (_did(b), child)]
+        assert out["steps"][1]["parent"] == parent
+
+
+def test_multi_branch_tree_is_causal_and_deterministic(ledgers):
+    # root -> c1 -> {g1, g2} and root -> c2 -> g3, over three nodes. Descendants get ids
+    # that sort before their ancestors, and node c's clock is behind.
+    a, b, c = ledgers["a"], ledgers["b"], ledgers["c"]
+    root, c1, c2, g1, g2, g3 = _dcn("Z"), _dcn("M"), _dcn("1"), _dcn("0"), _dcn("N"), _dcn("2")
+    _record(a, root)
+    _record(b, c1, [root], [a])
+    _record(a, c2, [root], [a])
+    _record(b, g1, [root, c1], [a, b])
+    _record(c, g2, [root, c1], [a, b], ts=BEHIND)
+    _record(c, g3, [root, c2], [a, a], ts=BEHIND)
+    trails = _trails(ledgers)
+    # Ready steps go by (ts, id): c2 before c1, so g3 (c2's child, earlier ts) also comes
+    # before c1; once c1 is placed, g2 (earlier ts) comes before g1.
+    expected = [root, c2, g3, c1, g2, g1]
+    for start in expected:  # the same tree in the same order, from any step
+        out = reconstruct(trails, start)
+        assert out["root"] == root and out["missing"] == []
+        assert [s["decision_id"] for s in out["steps"]] == expected
+        _assert_parents_first(out["steps"])
+    nodes = {s["decision_id"]: s["node_id"] for s in reconstruct(trails, g1)["steps"]}
+    assert nodes == {root: _did(a), c1: _did(b), c2: _did(a), g1: _did(b), g2: _did(c), g3: _did(c)}
+
+
+def test_subtree_with_missing_root_orders_from_the_gap(ledgers):
+    # Without node a's ledger the root is gone: c1 is the root of what is left, the gap
+    # is named, and c1's children still follow it.
+    a, b, c = ledgers["a"], ledgers["b"], ledgers["c"]
+    root, c1, g1, g2 = _dcn("Z"), _dcn("M"), _dcn("0"), _dcn("N")
+    _record(a, root)
+    _record(b, c1, [root], [a])
+    _record(b, g1, [root, c1], [a, b])
+    _record(c, g2, [root, c1], [a, b], ts=BEHIND)
+    trails = _trails({"b": b, "c": c})
+    for start in (g1, g2, c1):
+        out = reconstruct(trails, start)
+        assert out["root"] == c1 and out["missing"] == [root]
+        assert [s["decision_id"] for s in out["steps"]] == [c1, g2, g1]
+        assert out["steps"][0]["parent"] == root  # the missing parent is still named on its step
