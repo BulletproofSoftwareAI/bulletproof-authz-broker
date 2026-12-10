@@ -6,7 +6,8 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## 0.2.1 — 2026-12-10 — ledger read lock, dependency cooldown
 
-A race fix, and the runtime pins brought inside the 14-day dependency cooldown.
+A race fix, and the five pins that were younger than the 14-day dependency cooldown moved
+past it.
 
 ### Fixed
 
@@ -20,7 +21,7 @@ A race fix, and the runtime pins brought inside the 14-day dependency cooldown.
 - Five pinned dependencies were younger than the 14-day dependency cooldown. v0.1.0 and v0.2.0
   shipped `requirements.txt` pins that were less than 14 days old when they were released, which
   broke the suite's policy. Each is now the newest release uploaded to PyPI on or before
-  2026-11-26, the cutoff 14 days before this release, within the ranges in `requirements.in`:
+  2026-11-26, the cutoff 14 days before this release, that the declared ranges allow:
 
   | Package | Was (uploaded) | Now (uploaded) |
   |---|---|---|
@@ -35,10 +36,10 @@ A race fix, and the runtime pins brought inside the 14-day dependency cooldown.
 
 ### Added
 
-- `scripts/check_pin_cooldown.py`, run in CI: it fails when any pin in `requirements*.txt` was
-  uploaded to PyPI less than 14 days ago, measured on the files the pin's hashes allow. The
-  `requirements*.in` headers say how to regenerate so that no pin is inside the cooldown
-  (`--exclude-newer`).
+- `scripts/check_pin_cooldown.py`, run in CI: it fails when any pin in `requirements*.txt` (or
+  a file they include) was uploaded to PyPI less than 14 days ago, measured on the files the
+  pin's hashes allow; anything it cannot date is an error. The `requirements*.in` headers say
+  how to regenerate so that no pin is inside the cooldown (`--exclude-newer`).
 
 ## 0.2.0 — 2026-12-10 — operator console
 

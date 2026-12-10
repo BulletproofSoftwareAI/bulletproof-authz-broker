@@ -4,13 +4,18 @@
 Usage:
   check_pin_cooldown.py [REQUIREMENTS.txt ...] [--days 14] [--now ISO-8601]
 
-With no files, checks every requirements*.txt in the current directory. For each
-"name==version" pin it reads https://pypi.org/pypi/<name>/<version>/json and
-takes the upload time of the files the pin's --hash lines allow (every file of
-the release when the pin has no hashes). A pin passes when the newest of those
+With no files, checks every requirements*.txt in the current directory, and
+follows -r and -c includes. For each "name==version" pin it reads
+https://pypi.org/pypi/<name>/<version>/json and takes the upload time of the
+files the pin's --hash lines allow (every file of the release when any
+occurrence of the pin has no hashes). A pin passes when the newest of those
 uploads is on or before the cutoff, now minus --days. The cooldown keeps a
 hijacked or broken upstream release out of the build until it has been public
 long enough to be noticed.
+
+Anything it cannot date is an error, not a pass: a range instead of a pin, an
+editable or URL requirement, and an --index-url or --extra-index-url (only
+PyPI's upload times are checked).
 
 Prints one line per pin, then a summary line. Exit codes: 0 every pin is past
 the cooldown; 1 a pin is inside it, or a pinned hash matches no file on PyPI;
@@ -22,13 +27,15 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import glob
+import http.client
 import json
+import os
 import re
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Optional
 
 DEFAULT_DAYS = 14
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([A-Za-z0-9._+!-]+)\s*(?:;.*)?$")
@@ -67,19 +74,59 @@ def logical_lines(text: str) -> Iterable[str]:
         yield buf.strip()
 
 
-def parse_pins(text: str, source: str = "<text>") -> dict[tuple[str, str], set[str]]:
-    """{(normalised name, version): pinned sha256 digests} for every "==" pin."""
-    pins: dict[tuple[str, str], set[str]] = {}
+Pins = dict[tuple[str, str], Optional[set[str]]]
+INCLUDE = re.compile(r"^(?:-r|--requirement|-c|--constraint)(?:\s+|=)(\S+)$")
+
+
+def merge(pins: Pins, key: tuple[str, str], hashes: Optional[set[str]]) -> None:
+    """None means "unhashed somewhere": every file of the release counts."""
+    if key in pins and (pins[key] is None or hashes is None):
+        pins[key] = None
+    elif key in pins:
+        pins[key] |= hashes
+    else:
+        pins[key] = None if hashes is None else set(hashes)
+
+
+def parse_pins(text: str, source: str = "<text>") -> tuple[Pins, list[str]]:
+    """({(normalised name, version): pinned sha256 digests, or None if unhashed}, includes)."""
+    pins: Pins = {}
+    includes: list[str] = []
     for line in logical_lines(text):
-        if line.startswith("-"):  # -r, -c, --index-url and similar options
+        inc = INCLUDE.match(line)
+        if inc:
+            includes.append(inc.group(1))
             continue
+        if line.startswith("-"):
+            raise CooldownError(f"{source}: cannot check the age of {line.split()[0]!r} entries: {line!r}")
         hashes = {h.lower() for h in HASH.findall(line)}
         spec = HASH.sub("", line).strip()
         m = PIN.match(spec)
         if not m:
             raise CooldownError(f"{source}: not an exact '==' pin: {spec!r}")
-        key = (normalise(m.group(1)), m.group(2))
-        pins.setdefault(key, set()).update(hashes)
+        merge(pins, (normalise(m.group(1)), m.group(2)), hashes or None)
+    return pins, includes
+
+
+def read_pins(paths: Iterable[str]) -> Pins:
+    """Pins of every file in ``paths`` and of the files they include (-r, -c)."""
+    pins: Pins = {}
+    seen: set[str] = set()
+    todo = list(paths)
+    while todo:
+        path = os.path.normpath(todo.pop(0))
+        if path in seen:
+            continue
+        seen.add(path)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                text = fh.read()
+        except OSError as e:
+            raise CooldownError(f"{path}: {e}") from e
+        found, includes = parse_pins(text, path)
+        for key, hashes in found.items():
+            merge(pins, key, hashes)
+        todo.extend(os.path.join(os.path.dirname(path), inc) for inc in includes)
     return pins
 
 
@@ -91,13 +138,13 @@ def pypi_fetch(name: str, version: str) -> dict:
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
             return json.load(resp)
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise CooldownError(f"{name}=={version}: PyPI lookup failed: {e}") from e
 
 
-def check(pins: dict[tuple[str, str], set[str]], now: dt.datetime, days: int,
+def check(pins: Pins, now: dt.datetime, days: int,
           fetch: Fetch = pypi_fetch) -> tuple[list[str], list[str]]:
-    """(report lines, failure lines)."""
+    """(report lines, failure lines: one per failing pin)."""
     cutoff = now - dt.timedelta(days=days)
     report: list[str] = []
     failures: list[str] = []
@@ -105,16 +152,18 @@ def check(pins: dict[tuple[str, str], set[str]], now: dt.datetime, days: int,
         files = fetch(name, version).get("urls") or []
         if hashes:
             files = [f for f in files if f.get("digests", {}).get("sha256", "").lower() in hashes]
-            if len(files) < len(hashes):
-                found = {f["digests"]["sha256"].lower() for f in files}
-                missing = sorted(hashes - found)
+            found = {f["digests"]["sha256"].lower() for f in files}
+            missing = sorted(hashes - found)
+            if missing:
                 failures.append(f"{name}=={version}: pinned hash not on PyPI: {missing[0][:16]}...")
-                if not files:
-                    continue
+                continue
         if not files:
             failures.append(f"{name}=={version}: no files on PyPI")
             continue
-        newest = max(parse_time(f.get("upload_time_iso_8601") or f["upload_time"]) for f in files)
+        try:
+            newest = max(parse_time(f.get("upload_time_iso_8601") or f["upload_time"]) for f in files)
+        except (KeyError, TypeError, ValueError) as e:
+            raise CooldownError(f"{name}=={version}: PyPI gave no usable upload time ({e})") from e
         age = (now - newest).days
         status = "ok" if newest <= cutoff else "COOLDOWN"
         line = f"{status:8} {name}=={version}  uploaded {newest:%Y-%m-%dT%H:%MZ}  age {age}d"
@@ -134,19 +183,14 @@ def main(argv: list[str] | None = None, fetch: Fetch = pypi_fetch) -> int:
     try:
         if args.days < 1:
             raise CooldownError("--days must be at least 1")
-        now = parse_time(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
+        try:
+            now = parse_time(args.now) if args.now else dt.datetime.now(dt.timezone.utc)
+        except ValueError as e:
+            raise CooldownError(f"--now: {e}") from e
         files = args.files or sorted(glob.glob("requirements*.txt"))
         if not files:
             raise CooldownError("no requirements*.txt files found")
-        pins: dict[tuple[str, str], set[str]] = {}
-        for path in files:
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    text = fh.read()
-            except OSError as e:
-                raise CooldownError(f"{path}: {e}") from e
-            for key, hashes in parse_pins(text, path).items():
-                pins.setdefault(key, set()).update(hashes)
+        pins = read_pins(files)
         report, failures = check(pins, now, args.days, fetch)
     except CooldownError as e:
         print(f"error: {e}", file=sys.stderr)

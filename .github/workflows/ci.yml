@@ -30,7 +30,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Pins past the 14-day cooldown
-        run: python3 scripts/check_pin_cooldown.py requirements.txt requirements-dev.txt
+        # No arguments: every requirements*.txt at the root, and the files they include.
+        run: python3 scripts/check_pin_cooldown.py
 
   gateway-e2e:
     # The A2A adapter end to end: the real gateway, patched, against a real PDP.

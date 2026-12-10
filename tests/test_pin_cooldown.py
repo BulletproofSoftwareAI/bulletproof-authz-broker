@@ -31,6 +31,8 @@ PYPI = {
                        {"digests": {"sha256": H_ADDED_LATE}, "upload_time_iso_8601": iso(2)}],
     ("edge", "1.0"): [{"digests": {"sha256": H_OLD}, "upload_time_iso_8601": iso(14)}],
     ("old-pkg", "1.0"): [{"digests": {"sha256": H_OLD}, "upload_time_iso_8601": iso(30)}],
+    # Only the older "upload_time" field (no "_iso_8601"), no timezone.
+    ("legacy", "1.0"): [{"digests": {"sha256": H_OLD}, "upload_time": iso(30)[:19]}],
 }
 calls: list[tuple[str, str]] = []
 
@@ -80,16 +82,54 @@ def test_hash_not_on_pypi_fails(tmp_path, capsys):
     assert "pinned hash not on PyPI" in capsys.readouterr().err
 
 
+def test_some_hashes_missing_fails_once_per_pin(tmp_path, capsys):
+    # One known young hash plus one unknown: one failing pin, not two messages.
+    assert run(tmp_path, f"newpkg==2.0 --hash=sha256:{H_NEW} --hash=sha256:{'d' * 64}\n") == 1
+    out = capsys.readouterr()
+    assert "pinned hash not on PyPI" in out.err and "1 failing" in out.out
+
+
+def test_unhashed_occurrence_in_another_file_is_not_masked(tmp_path):
+    # File A pins only the old wheel; file B pins the same version unhashed, so pip
+    # may take the late wheel there: the pin must be judged on every file.
+    a = write(tmp_path, f"mixed==3.0 --hash=sha256:{H_OLD}\n", "requirements.txt")
+    b = write(tmp_path, "mixed==3.0\n", "requirements-dev.txt")
+    assert cooldown.main([a, b, "--now", NOW.isoformat()], fetch=fake_fetch) == 1
+    assert cooldown.main([b, a, "--now", NOW.isoformat()], fetch=fake_fetch) == 1
+
+
+def test_includes_are_followed(tmp_path):
+    write(tmp_path, f"newpkg==2.0 --hash=sha256:{H_NEW}\n", "constraints.txt")
+    write(tmp_path, f"oldpkg==1.0 --hash=sha256:{H_OLD}\n", "base.txt")
+    assert run(tmp_path, "-r base.txt\n") == 0
+    assert run(tmp_path, "-r base.txt\n-c constraints.txt\n") == 1
+    assert run(tmp_path, "--requirement=base.txt\n--constraint constraints.txt\n") == 1
+
+
+@pytest.mark.parametrize("line", ["-e git+https://example.invalid/x.git#egg=x",
+                                  "--index-url https://mirror.example.invalid/simple",
+                                  "--extra-index-url https://mirror.example.invalid/simple"])
+def test_undatable_entries_are_errors(tmp_path, capsys, line):
+    assert run(tmp_path, f"{line}\noldpkg==1.0\n") == 2
+    assert "cannot check the age" in capsys.readouterr().err
+
+
+def test_bad_now_is_an_error(tmp_path):
+    assert cooldown.main([write(tmp_path, "oldpkg==1.0\n"), "--now", "yesterday"], fetch=fake_fetch) == 2
+
+
+def test_upload_time_fallback(tmp_path):
+    assert run(tmp_path, f"legacy==1.0 --hash=sha256:{H_OLD}\n") == 0
+
+
 def test_exactly_at_cutoff_passes_and_days_is_configurable(tmp_path):
     assert run(tmp_path, "edge==1.0\n") == 0
     assert run(tmp_path, "edge==1.0\n", "--days", "15") == 1
 
 
-def test_markers_extras_options_and_name_normalisation(tmp_path):
+def test_markers_extras_and_name_normalisation(tmp_path):
     calls.clear()
-    text = ("-c constraints.txt\n"
-            "--index-url https://pypi.org/simple\n"
-            f"Old_Pkg[extra]==1.0 ; sys_platform != 'win32' \\\n    --hash=sha256:{H_OLD}\n")
+    text = f"Old_Pkg[extra]==1.0 ; sys_platform != 'win32' \\\n    --hash=sha256:{H_OLD}\n"
     assert run(tmp_path, text) == 0
     assert calls == [("old-pkg", "1.0")]
 
@@ -113,5 +153,5 @@ def test_pins_across_files_are_merged(tmp_path, capsys):
 def test_repo_lockfiles_parse():
     # Every line of the repo's own lockfiles is understood (no network).
     for name in ("requirements.txt", "requirements-dev.txt"):
-        pins = cooldown.parse_pins((ROOT / name).read_text(), name)
-        assert pins and all(hashes for hashes in pins.values())
+        pins, includes = cooldown.parse_pins((ROOT / name).read_text(), name)
+        assert pins and not includes and all(hashes for hashes in pins.values())
