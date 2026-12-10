@@ -4,7 +4,7 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased
+## 0.2.0 — 2026-12-10 — operator console
 
 The API the console needs, and the console route.
 
