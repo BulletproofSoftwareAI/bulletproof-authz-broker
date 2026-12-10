@@ -1,6 +1,9 @@
 # Runtime dependencies, as ranges: edit THIS file, then regenerate the
 # hash-pinned requirements.txt that pip, the Dockerfile and scanners use:
 #   uv pip compile requirements.in --universal --python-version 3.12 --generate-hashes -o requirements.txt
+# Add --exclude-newer <UTC now minus 14 days> to that command: CI runs
+# scripts/check_pin_cooldown.py, which fails on any pin uploaded less than 14 days ago.
+# Then delete the --exclude-newer text uv copies into the generated header.
 # Compatible-release ranges, so a regenerate picks up patch and minor updates
 # while a major bump stays an explicit decision.
 fastapi>=0.115,<1.0

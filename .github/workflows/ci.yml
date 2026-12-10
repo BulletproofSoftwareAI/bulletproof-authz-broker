@@ -24,6 +24,14 @@ jobs:
       - name: Tests
         run: .venv/bin/python -m pytest -q
 
+  dependency-cooldown:
+    # Every pinned PyPI release must be at least 14 days old (stdlib only, reads the PyPI JSON API).
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pins past the 14-day cooldown
+        run: python3 scripts/check_pin_cooldown.py requirements.txt requirements-dev.txt
+
   gateway-e2e:
     # The A2A adapter end to end: the real gateway, patched, against a real PDP.
     # If bulletproof-a2a-gateway is private, add a read-only token as the

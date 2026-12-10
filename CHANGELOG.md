@@ -4,7 +4,9 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased
+## 0.2.1 — 2026-12-10 — ledger read lock, dependency cooldown
+
+A race fix, and the runtime pins brought inside the 14-day dependency cooldown.
 
 ### Fixed
 
@@ -15,6 +17,28 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   collide with an append and fail with an intermittent HTTP 500. Every statement now runs under the
   lock; iterators fetch bounded batches under it and yield outside it, so a slow consumer never
   blocks decisions.
+- Five pinned dependencies were younger than the 14-day dependency cooldown. v0.1.0 and v0.2.0
+  shipped `requirements.txt` pins that were less than 14 days old when they were released, which
+  broke the suite's policy. Each is now the newest release uploaded to PyPI on or before
+  2026-11-26, the cutoff 14 days before this release, within the ranges in `requirements.in`:
+
+  | Package | Was (uploaded) | Now (uploaded) |
+  |---|---|---|
+  | `fastapi` | 0.166.0 (2026-12-09) | 0.165.0 (2026-11-18) |
+  | `uvicorn` | 0.56.0 (2026-12-07) | 0.54.0 (2026-09-25) |
+  | `uvloop` | 0.24.0 (2026-12-08) | 0.23.0 (2026-10-01) |
+  | `idna` | 3.21 (2026-12-04) | 3.20 (2026-09-17) |
+  | `opentelemetry-api` | 1.46.1 (2026-12-04) | 1.45.2 (2026-10-29) |
+
+  The broker uses no API that is only in the newer versions. `opentelemetry-api` 1.45.2 still
+  carries the GHSA-mf5v-w3w3-f6cg fix. `requirements-dev.txt` is regenerated to match.
+
+### Added
+
+- `scripts/check_pin_cooldown.py`, run in CI: it fails when any pin in `requirements*.txt` was
+  uploaded to PyPI less than 14 days ago, measured on the files the pin's hashes allow. The
+  `requirements*.in` headers say how to regenerate so that no pin is inside the cooldown
+  (`--exclude-newer`).
 
 ## 0.2.0 — 2026-12-10 — operator console
 
