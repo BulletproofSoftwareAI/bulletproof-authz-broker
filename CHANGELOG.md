@@ -4,6 +4,18 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## Unreleased
+
+### Fixed
+
+- Ledger reads are now thread-safe. The ledger shares one SQLite connection across the
+  server's threadpool, and reads (`get`, `tail`, `replay`, `iter_all`, `iter_kind`, `iter_class`,
+  `decision_counts`, `pep_counts`, `spend_rows`, escalation lookups, `head`) did not take the
+  ledger lock, so concurrent requests (the console polling `/v1/feed`, stats, peps, export) could
+  collide with an append and fail with an intermittent HTTP 500. Every statement now runs under the
+  lock; iterators fetch bounded batches under it and yield outside it, so a slow consumer never
+  blocks decisions.
+
 ## 0.2.0 — 2026-12-10 — operator console
 
 The API the console needs, and the console route.
