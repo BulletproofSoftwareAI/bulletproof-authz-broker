@@ -1,0 +1,794 @@
+{
+  "contract": "aab-principal-v1",
+  "header": "X-AAB-Principal",
+  "generator": "contracts/aab-principal-v1/generate.py",
+  "test_keys": {
+    "agent": {
+      "seed_hex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "did": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+      "warning": "TEST ONLY. Public seed published with these vectors; anything it signs proves nothing. Never use in a policy or deployment."
+    },
+    "other": {
+      "seed_hex": "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+      "did": "did:key:z6Mkv4fhuJNepggTLQ4LtYSsiYFayjovLj1fpKMeqe9ss2Gw",
+      "warning": "TEST ONLY. Public seed published with these vectors; anything it signs proves nothing. Never use in a policy or deployment."
+    }
+  },
+  "verifier": {
+    "audience": "aab",
+    "proof_max_age_s": 300,
+    "clock_skew_s": 60,
+    "max_header_bytes": 48000
+  },
+  "error_codes": [
+    "alg_not_allowed",
+    "audience_mismatch",
+    "bad_signature",
+    "crit_unsupported",
+    "expired",
+    "instance_mismatch",
+    "issuer_mismatch",
+    "lifetime_exceeded",
+    "malformed_claims",
+    "malformed_header",
+    "malformed_proof",
+    "missing_header",
+    "not_yet_valid",
+    "request_mismatch"
+  ],
+  "vectors": [
+    {
+      "id": "valid",
+      "description": "A fresh did:key proof, checked at its iat.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "valid-last-second",
+      "description": "Checked one second before exp: still valid (exp is exclusive).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300119,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "expired-at-exp",
+      "description": "Checked exactly at exp: expired (now >= exp).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300120,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": false,
+        "error": "expired",
+        "broker_detail": "proof expired"
+      }
+    },
+    {
+      "id": "expired-long-ago",
+      "description": "Checked an hour after iat.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765303600,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": false,
+        "error": "expired",
+        "broker_detail": "proof expired"
+      }
+    },
+    {
+      "id": "skew-at-limit",
+      "description": "Verifier clock 60s behind the signer: accepted (iat == now + skew).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765299940,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "skew-past-limit",
+      "description": "Verifier clock 61s behind the signer: issued in the future.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765299939,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": false,
+        "error": "not_yet_valid",
+        "broker_detail": "proof issued in the future"
+      }
+    },
+    {
+      "id": "wrong-key",
+      "description": "Proof names the agent's did:key but is signed by a different key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLllPaklDV3I3YVpfQThHdUo2eGlGNndENHJydEdSYjVGNUZxMndYUWtNaE1GelFjVUswZDNzaEw4VU55OWJSelJYc0FuZjVKQ2hXNUp3a2J2WGlDN0R3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.YOjICWr7aZ_A8GuJ6xiF6wD4rrtGRb5F5Fq2wXQkMhMFzQcUK0d3shL8UNy9bRzRXsAnf5JChW5JwkbvXiC7Dw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "wrong-subject",
+      "description": "Principal claims another did:key as its subject; the proof is signed by, and names, the agent's own key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa3Y0Zmh1Sk5lcGdnVExRNEx0WVNzaVlGYXlqb3ZMajFmcEtNZXFlOXNzMkd3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6Mkv4fhuJNepggTLQ4LtYSsiYFayjovLj1fpKMeqe9ss2Gw",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "tampered-claims",
+      "description": "Proof payload re-encoded with a later exp; original signature kept.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd016WXdNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMzYwMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "tampered-signature",
+      "description": "One bit of the proof signature flipped.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJEM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RD3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "tampered-principal-instance",
+      "description": "Header body's agent_instance changed after signing; the proof names the original instance.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8yIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLlJUM3dhSndwaXdiUmtUNk5UNFc2WFhFSFNkSWlmV0duSFlQZ0hScWxVc0NHWFRibUUtUTJpQzVzVVBWb3J6SG5nVmVDcWtLTnUwLUFvR1lyYnZETEF3In19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_2",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.RT3waJwpiwbRkT6NT4W6XXEHSdIifWGnHYPgHRqlUsCGXTbmE-Q2iC5sUPVorzHngVeCqkKNu0-AoGYrbvDLAw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "instance_mismatch",
+        "broker_detail": "proof is for a different agent_instance"
+      }
+    },
+    {
+      "id": "alg-none",
+      "description": "Unsigned proof (alg none, empty signature).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSnViMjVsSWl3aWRIbHdJam9pU2xkVUluMC5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0."
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_proof",
+        "broker_detail": "proof: invalid base64url"
+      }
+    },
+    {
+      "id": "alg-none-signed",
+      "description": "Proof whose header says alg none, carrying a valid Ed25519 signature by the agent's key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSnViMjVsSWl3aWRIbHdJam9pU2xkVUluMC5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuT195X1BYbC1TTEVWRFNMdGg5U1hiM3drbW9HVEpMTkdXVnllTG9WcjU3Rm5yeGE2RjBPOWU2WHhiM1BZcXdDel9Ld2hzY29qTnFybTNRSFJBRjBuQ1EifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.O_y_PXl-SLEVDSLth9SXb3wkmoGTJLNGWVyeLoVr57Fnrxa6F0O9e6Xxb3PYqwCz_KwhscojNqrm3QHRAF0nCQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "alg_not_allowed",
+        "broker_detail": "proof: JWS algorithm not allowed"
+      }
+    },
+    {
+      "id": "alg-key-mismatch",
+      "description": "Header says ES256 (an allowed alg) but the key is Ed25519; signed by the agent's key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZVekkxTmlJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLnZpYnVidFozUFg0N2hwdl80elZNYzBHN2c0NXVuZDN5WGFWZGpQTzNuUGNiZUk5LVNoc01FMFJCRXp4U0EzSmV4YXJiQ0xyamNUZmM0a2tQNU1WTUJRIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.vibubtZ3PX47hpv_4zVMc0G7g45und3yXaVdjPO3nPcbeI9-ShsME0RBEzxSA3JexarbCLrjcTfc4kkP5MVMBQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "crit-header",
+      "description": "EdDSA proof whose header lists a crit extension.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltTnlhWFFpT2xzaVpYaHdJbDBzSW5SNWNDSTZJa3BYVkNKOS5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuSFFjSjVrdHpNbWJfckpnT1dzSXhwZWFUQTM4Y0pTQkg2LV9weFl5TGMtZUFrUGlEVm5ubF9mU2xsZUswb1NreFM4MXZvdEhhNkxsRUdfS1RRekNoQmcifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImNyaXQiOlsiZXhwIl0sInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.HQcJ5ktzMmb_rJgOWsIxpeaTA38cJSBH6-_pxYyLc-eAkPiDVnnl_fSlleK0oSkxS81votHa6LlEG_KTQzChBg"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "crit_unsupported",
+        "broker_detail": "proof: JWS crit extensions are not supported"
+      }
+    },
+    {
+      "id": "alg-list",
+      "description": "Header alg is a JSON list, not a string.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9sc2lSV1JFVTBFaVhTd2lkSGx3SWpvaVNsZFVJbjAuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLjNBQWdqRmpjcmRXRzMzdlR0dUpFbWVIcms3TE1BdkdVVlREbi1IbjR3WERjWXNwS1BfX0xkU2hMSU9DWDZLSDNobERBZzdEeDhSZWdUMTgzSGwyOUJnIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOlsiRWREU0EiXSwidHlwIjoiSldUIn0.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.3AAgjFjcrdWG33vTtuJEmeHrk7LMAvGUVTDn-Hn4wXDcYspKP__LdShLIOCX6KH3hlDAg7Dx8RegT183Hl29Bg"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "alg_not_allowed",
+        "broker_detail": "proof: JWS algorithm not allowed"
+      }
+    },
+    {
+      "id": "kid-list",
+      "description": "Header kid is a JSON list, not a string.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltdHBaQ0k2V3lKaFoyVnVkQ0pkTENKMGVYQWlPaUpLVjFRaWZRLmV5SmhaMlZ1ZEY5cGJuTjBZVzVqWlNJNkltNW9hVjkyWldOMGIzSmZNU0lzSW1GMVpDSTZJbUZoWWlJc0ltVjRjQ0k2TVRjMk5UTXdNREV5TUN3aWFXRjBJam94TnpZMU16QXdNREF3TENKcGMzTWlPaUprYVdRNmEyVjVPbm8yVFd0dVpVMXJXbkYzY1ZKcFZUVnRTbnBUUnpOclJIZDZkRGxRT0VNMU9VNDBUa2RVWmtKTVpsTkhSVGRqTnlJc0luTjFZaUk2SW1ScFpEcHJaWGs2ZWpaTmEyNWxUV3RhY1hkeFVtbFZOVzFLZWxOSE0ydEVkM3AwT1ZBNFF6VTVUalJPUjFSbVFreG1VMGRGTjJNM0luMC5GYXg3WVRxT0I3c1NEem9YazQ5T1l6M05HazhPOVJpUDd6WC1UanJDd0lxcHZQdDNsUVNSM3B5S3haeWpVVnlpUmY0dDhBeW5Zbm9vaExJTDNpcHlDUSJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImtpZCI6WyJhZ2VudCJdLCJ0eXAiOiJKV1QifQ.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.Fax7YTqOB7sSDzoXk49OYz3NGk8O9RiP7zX-TjrCwIqpvPt3lQSR3pyKxZyjUVyiRf4t8AynYnoohLIL3ipyCQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_proof",
+        "broker_detail": "proof: malformed compact JWS"
+      }
+    },
+    {
+      "id": "aud-list",
+      "description": "Proof aud is a list that contains the audience: accepted.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNld5SnZkR2hsY2kxd1pIQWlMQ0poWVdJaVhTd2laWGh3SWpveE56WTFNekF3TVRJd0xDSnBZWFFpT2pFM05qVXpNREF3TURBc0ltbHpjeUk2SW1ScFpEcHJaWGs2ZWpaTmEyNWxUV3RhY1hkeFVtbFZOVzFLZWxOSE0ydEVkM3AwT1ZBNFF6VTVUalJPUjFSbVFreG1VMGRGTjJNM0lpd2ljM1ZpSWpvaVpHbGtPbXRsZVRwNk5rMXJibVZOYTFweGQzRlNhVlUxYlVwNlUwY3phMFIzZW5RNVVEaEROVGxPTkU1SFZHWkNUR1pUUjBVM1l6Y2lmUS5sNTM5bk9ubWtNN3FxTERlcy10R0c4NWZ4aXJwZEh5TW9pNDl3X3I4bUJnSmI1RVNVV3BFTW1sdXRhSHhLSmtiSHJNR0o5T2ZNcENza3RUVU1ydHdEUSJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6WyJvdGhlci1wZHAiLCJhYWIiXSwiZXhwIjoxNzY1MzAwMTIwLCJpYXQiOjE3NjUzMDAwMDAsImlzcyI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3Iiwic3ViIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzcifQ.l539nOnmkM7qqLDes-tGG85fxirpdHyMoi49w_r8mBgJb5ESUWpEMmlutaHxKJkbHrMGJ9OfMpCsktTUMrtwDQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "crit-empty",
+      "description": "Header carries an empty crit list: accepted (only a non-empty crit is refused).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltTnlhWFFpT2x0ZExDSjBlWEFpT2lKS1YxUWlmUS5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuX3ZuTTF3NjBTWFI4YVNSaHJuN0hlQTFEaU43NXZxM2VmYVVMR2czZHJFM1NfS2E3YXUtTXVvYTdHeUVsX3VZbTBrTldSeUR3SEVsVTVSb1ZKQ0t1QVEifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImNyaXQiOltdLCJ0eXAiOiJKV1QifQ.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0._vnM1w60SXR8aSRhrn7HeA1DiN75vq3efaULGg3drE3S_Ka7au-Muoa7GyEl_uYm0kNWRyDwHElU5RoVJCKuAQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "issuer-mismatch",
+      "description": "Proof signed by the agent's key, but its iss names a different did:key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3QyTkdab2RVcE9aWEJuWjFSTVVUUk1kRmxUYzJsWlJtRjVhbTkyVEdveFpuQkxUV1Z4WlRsemN6SkhkeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLmxhYTJrUG9yNVN3dlVLdmItSmJucGlkLTkxWG5YeUQ5dU9CU2xQRm4wZHRHWk15QVg3SzhjcER2eHpaLVhwc0kyVVZVLXpqNmthN3FPcUhEbk12NERRIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWt2NGZodUpOZXBnZ1RMUTRMdFlTc2lZRmF5am92TGoxZnBLTWVxZTlzczJHdyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.laa2kPor5SwvUKvb-Jbnpid-91XnXyD9uOBSlPFn0dtGZMyAX7K8cpDvxzZ-XpsI2UVU-zj6ka7qOqHDnMv4DQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "issuer_mismatch",
+        "broker_detail": "proof iss/sub must be the agent's did:key"
+      }
+    },
+    {
+      "id": "non-integer-iat",
+      "description": "Proof iat is a JSON string of digits, not an integer.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb2lNVGMyTlRNd01EQXdNQ0lzSW1semN5STZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSWl3aWMzVmlJam9pWkdsa09tdGxlVHA2TmsxcmJtVk5hMXB4ZDNGU2FWVTFiVXA2VTBjemEwUjNlblE1VURoRE5UbE9ORTVIVkdaQ1RHWlRSMFUzWXpjaWZRLm9CS3ZFMGxGTHg3SUE1VVVEUThIN1NkNzNoUU9HQ19iQVVZRXg5SjBxbkxJRHdVcklwenl6MXNRWXdtemNVT2VDbjJOWmNnS1gyd1FOWkx5M003dEJBIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoiMTc2NTMwMDAwMCIsImlzcyI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3Iiwic3ViIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzcifQ.oBKvE0lFLx7IA5UUDQ8H7Sd73hQOGC_bAUYEx9J0qnLIDwUrIpzyz1sQYwmzcUOeCn2NZcgKX2wQNZLy3M7tBA"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_claims",
+        "broker_detail": "proof needs integer iat and exp"
+      }
+    },
+    {
+      "id": "request-bound",
+      "description": "Proof bound to the request it arrives with.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5KbGNYVmxjM1JmWkdsblpYTjBJam9pYzJoaE1qVTJPbU00TUdGbU56aGxZbU5pT0RsaU4yVTROMlJsTkRRMk56azJOVGd3TURKaU9EbGxPV1F3WkRFeVpXTTFOV1l3WkdKallqQXlaVFJsT1RNeU5qVTFPR0VpTENKemRXSWlPaUprYVdRNmEyVjVPbm8yVFd0dVpVMXJXbkYzY1ZKcFZUVnRTbnBUUnpOclJIZDZkRGxRT0VNMU9VNDBUa2RVWmtKTVpsTkhSVGRqTnlKOS5Ia3p6QS1LcW9hUkdQZTBrd0NkMXZ0UnVlMXNDVVNuaV85ZVZ0XzFqdVhtR0RFQWJ5bGsxQ0JIT1RnTEFSam9hd2I4a1lpSHE5M2pHR1NGcnJGeVBEdyJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInJlcXVlc3RfZGlnZXN0Ijoic2hhMjU2OmM4MGFmNzhlYmNiODliN2U4N2RlNDQ2Nzk2NTgwMDJiODllOWQwZDEyZWM1NWYwZGJjYjAyZTRlOTMyNjU1OGEiLCJzdWIiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyJ9.HkzzA-KqoaRGPe0kwCd1vtRue1sCUSni_9eVt_1juXmGDEAbylk1CBHOTgLARjoawb8kYiHq93jGGSFrrFyPDw"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": "sha256:c80af78ebcb89b7e87de44679658002b89e9d0d12ec55f0dbcb02e4e9326558a",
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120,
+        "request_digest": "sha256:c80af78ebcb89b7e87de44679658002b89e9d0d12ec55f0dbcb02e4e9326558a"
+      },
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "tampered-request-body",
+      "description": "Same request-bound proof, replayed on a request to a different target agent.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5KbGNYVmxjM1JmWkdsblpYTjBJam9pYzJoaE1qVTJPbU00TUdGbU56aGxZbU5pT0RsaU4yVTROMlJsTkRRMk56azJOVGd3TURKaU9EbGxPV1F3WkRFeVpXTTFOV1l3WkdKallqQXlaVFJsT1RNeU5qVTFPR0VpTENKemRXSWlPaUprYVdRNmEyVjVPbm8yVFd0dVpVMXJXbkYzY1ZKcFZUVnRTbnBUUnpOclJIZDZkRGxRT0VNMU9VNDBUa2RVWmtKTVpsTkhSVGRqTnlKOS5Ia3p6QS1LcW9hUkdQZTBrd0NkMXZ0UnVlMXNDVVNuaV85ZVZ0XzFqdVhtR0RFQWJ5bGsxQ0JIT1RnTEFSam9hd2I4a1lpSHE5M2pHR1NGcnJGeVBEdyJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInJlcXVlc3RfZGlnZXN0Ijoic2hhMjU2OmM4MGFmNzhlYmNiODliN2U4N2RlNDQ2Nzk2NTgwMDJiODllOWQwZDEyZWM1NWYwZGJjYjAyZTRlOTMyNjU1OGEiLCJzdWIiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyJ9.HkzzA-KqoaRGPe0kwCd1vtRue1sCUSni_9eVt_1juXmGDEAbylk1CBHOTgLARjoawb8kYiHq93jGGSFrrFyPDw"
+        }
+      },
+      "request": {
+        "target_agent_id": "other-target"
+      },
+      "request_digest": "sha256:408d801980b90bdc7f0688f9fbea4a4269a4e024cf1a30455fc09f1a8a3bee16",
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 120,
+        "request_digest": "sha256:c80af78ebcb89b7e87de44679658002b89e9d0d12ec55f0dbcb02e4e9326558a"
+      },
+      "expect": {
+        "valid": false,
+        "error": "request_mismatch",
+        "broker_detail": "proof is bound to a different request"
+      }
+    },
+    {
+      "id": "wrong-audience",
+      "description": "Proof addressed to a different PDP audience.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltNXZkQzFoWVdJaUxDSmxlSEFpT2pFM05qVXpNREF4TWpBc0ltbGhkQ0k2TVRjMk5UTXdNREF3TUN3aWFYTnpJam9pWkdsa09tdGxlVHA2TmsxcmJtVk5hMXB4ZDNGU2FWVTFiVXA2VTBjemEwUjNlblE1VURoRE5UbE9ORTVIVkdaQ1RHWlRSMFUzWXpjaUxDSnpkV0lpT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SjkuVVI2Z1RvWnRkbU1rclRGcmFvQkdScEoxZ1RMLW1XY1VaTkd1TnZhVUJsMnNqZFpYVzBfd3pBYWlrQ1kxUHZ4bmp0VVowbjZ5NzExOHozcjg0TDlkQUEifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6Im5vdC1hYWIiLCJleHAiOjE3NjUzMDAxMjAsImlhdCI6MTc2NTMwMDAwMCwiaXNzIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzciLCJzdWIiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyJ9.UR6gToZtdmMkrTFraoBGRpJ1gTL-mWcUZNGuNvaUBl2sjdZXW0_wzAaikCY1PvxnjtUZ0n6y7118z3r84L9dAA"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "not-aab",
+        "iat": 1765300000,
+        "ttl_s": 120
+      },
+      "expect": {
+        "valid": false,
+        "error": "audience_mismatch",
+        "broker_detail": "proof audience mismatch"
+      }
+    },
+    {
+      "id": "lifetime-exceeded",
+      "description": "Proof lifetime 301s exceeds proof_max_age_s (300).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ETXdNU3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLmpEWUI0Nzd2WHVQSGJxandiblpFSnM1eVV4QmQzcXExemFmZW5kSjA4cXoxU1JaTHp1TjhpOFA3UXNwMmhCTVRrZGNhZXNzM29xMEgtaFBNbEpEQUJBIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDMwMSwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.jDYB477vXuPHbqjwbnZEJs5yUxBd3qq1zafendJ08qz1SRZLzuN8i8P7Qsp2hBMTkdcaess3oq0H-hPMlJDABA"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "signer": {
+        "key": "agent",
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "audience": "aab",
+        "iat": 1765300000,
+        "ttl_s": 301
+      },
+      "expect": {
+        "valid": false,
+        "error": "lifetime_exceeded",
+        "broker_detail": "proof lifetime exceeds identity.proof_max_age_s"
+      }
+    },
+    {
+      "id": "missing-header",
+      "description": "No X-AAB-Principal header on the request.",
+      "header": null,
+      "now": 1765300000,
+      "principal": null,
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "missing_header",
+        "broker_detail": "X-AAB-Principal header is required"
+      }
+    },
+    {
+      "id": "not-json",
+      "description": "Header is base64url, but not of JSON.",
+      "header": "bm90IGpzb24",
+      "now": 1765300000,
+      "principal": null,
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_header",
+        "broker_detail": "undecodable header: JSONDecodeError"
+      }
+    },
+    {
+      "id": "not-a-principal",
+      "description": "Header is base64url JSON, but not a principal object.",
+      "header": "WyJhZ2VudF9jbGFzcyIsInZlY3Rvci1hZ2VudCJd",
+      "now": 1765300000,
+      "principal": null,
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_header",
+        "broker_detail": "header is not a principal object"
+      }
+    }
+  ]
+}
