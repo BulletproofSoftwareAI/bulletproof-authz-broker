@@ -34,7 +34,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .attribution import attributed_principal
+from .attribution import CARD_CLASS_DETAIL, NOT_BOUND_DETAIL, NOT_ENROLLED_DETAIL, attributed_principal
 from .broker import CredentialBroker
 from .canonical import digest, without
 from .crypto import SigningKey
@@ -476,11 +476,11 @@ class ControlPlane:
         if v is None:
             return None
         if agent is None:
-            return Outcome("deny", REASONS["binding"], hard=True, detail="agent class is not enrolled in policy")
+            return Outcome("deny", REASONS["binding"], hard=True, detail=NOT_ENROLLED_DETAIL)
         if not (v.bindings & agent.identities):
-            return Outcome("deny", REASONS["binding"], hard=True, detail="verified identity is not bound to this agent class")
+            return Outcome("deny", REASONS["binding"], hard=True, detail=NOT_BOUND_DETAIL)
         if v.attested_class is not None and v.attested_class != req.principal.agent_class:
-            return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent class")
+            return Outcome("deny", REASONS["binding"], hard=True, detail=CARD_CLASS_DETAIL)
         if v.attested_version is not None and v.attested_version != req.principal.agent_version:
             return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent version")
         if agent.versions and req.principal.agent_version not in agent.versions:

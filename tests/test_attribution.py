@@ -27,7 +27,7 @@ import pytest
 import yaml
 
 from aab import attribution, views
-from aab.attribution import BINDING_REASON, UNVERIFIED_PREFIX, attributable, attributed_principal
+from aab.attribution import BINDING_REASON, UNBOUND_DETAILS, UNVERIFIED_PREFIX, attributable, attributed_principal
 from aab.broker import CredentialBroker
 from aab.cli import _line
 from aab.crypto import SigningKey
@@ -60,7 +60,7 @@ class Clock:
         return _at(self.ts)
 
 
-def _plane(tmp_path: Path, clock: Clock) -> ControlPlane:
+def _plane(tmp_path: Path, clock: Clock, versions: list | None = None) -> ControlPlane:
     """The vectors' agent class, bound to the vectors' agent key; it may invoke and delegate."""
     doc = {
         "policy_version": "attribution.1",
@@ -69,6 +69,7 @@ def _plane(tmp_path: Path, clock: Clock) -> ControlPlane:
                 "mode": "enforce",
                 "identities": [VECTORS["test_keys"]["agent"]["did"]],
                 "grant": {"capabilities": {"a2a.invoke": ["invoke"]}, "ceiling": "internal", "reach": ["internal"]},
+                **({"versions": versions} if versions else {}),
             }
         },
     }
@@ -156,6 +157,34 @@ def test_a_verified_did_key_not_bound_to_the_class_it_names_is_unverified(tmp_pa
                         UNVERIFIED_PREFIX + NAMED_CLASS: {"allow": 0, "deny": 1, "escalate": 0}}
 
 
+def test_a_bound_identity_denied_only_for_its_version_stays_attributed(tmp_path):
+    """Review finding: the binding reason also covers an unpinned version of a correctly bound key.
+    That agent is who it says it is; its denial belongs in its own history."""
+    clock = Clock(VALID["now"])
+    plane = _plane(tmp_path, clock, versions=["sha256:" + "0" * 64])
+    rec = _decide(plane, clock, VALID)
+    assert rec["reason"] == BINDING_REASON and rec["detail"] == "agent version is not pinned in policy"
+    assert rec["principal"]["identity"]["verified"] is True
+    assert attributable(rec)
+    assert _ids(plane.ledger.replay(agent_instance=NAMED)) == {rec["decision_id"]}
+    assert not plane.ledger.replay(agent_instance=UNVERIFIED_PREFIX + NAMED)
+    now = datetime.now(timezone.utc)
+    assert set(views.stats_view(plane.ledger.decision_counts(views.window_start(now, 1)), now, 1)["by_class"]) == {NAMED_CLASS}
+    assert f" {NAMED_CLASS}/{NAMED} " in _line(rec)
+
+
+def test_sql_and_python_agree_on_records_missing_the_outcome_fields(tmp_path):
+    """A decision without ``identity.verified`` or ``detail`` is attributed as written by both."""
+    key = SigningKey.generate()
+    ledger = Ledger(tmp_path / "l.db", key, synchronous="NORMAL")
+    body = {"principal": {"agent_class": "c", "agent_instance": "i", "identity": {"scheme": "did"}}, "decision": "deny",
+            "reason": BINDING_REASON}
+    rec = ledger.append("decision", body)
+    assert attributable(rec)
+    assert _ids(ledger.replay(agent_instance="i")) == {rec["decision_id"]}
+    assert not ledger.replay(agent_instance=UNVERIFIED_PREFIX + "i")
+
+
 def test_an_observation_on_a_forged_decision_is_filed_under_the_label(tmp_path):
     forged_vector = next(v for v in VECTORS["vectors"] if v["id"] == "wrong-key")
     clock = Clock(forged_vector["now"])
@@ -208,6 +237,13 @@ def test_console_names_the_same_constants():
     rule = _console_rule()
     assert f'const UNVERIFIED = "{UNVERIFIED_PREFIX}";' in rule
     assert f'const BINDING_REASON = "{BINDING_REASON}";' in rule
+    assert f"const UNBOUND_DETAILS = {json.dumps(list(UNBOUND_DETAILS), separators=(', ', ': '))};" in rule
+
+
+def test_engine_denies_unbound_identities_with_the_listed_details():
+    src = (ROOT / "src" / "aab" / "engine.py").read_text(encoding="utf-8")
+    for name in ("NOT_ENROLLED_DETAIL", "NOT_BOUND_DETAIL", "CARD_CLASS_DETAIL"):
+        assert f'REASONS["binding"], hard=True, detail={name})' in src
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
@@ -216,7 +252,8 @@ def test_console_shows_an_unverified_caller_under_the_label(tmp_path):
     cases = {
         "verified": {"kind": "decision", "reason": "ok", "principal": {**VALID["principal"], "identity": {"verified": True}}},
         "unverified": {"kind": "decision", "reason": REASONS["identity"], "principal": {**forged["principal"], "identity": {"verified": False}}},
-        "unbound": {"kind": "decision", "reason": BINDING_REASON, "principal": {**VALID["principal"], "identity": {"verified": True}}},
+        "unbound": {"kind": "decision", "reason": BINDING_REASON, "detail": UNBOUND_DETAILS[1], "principal": {**VALID["principal"], "identity": {"verified": True}}},
+        "version": {"kind": "decision", "reason": BINDING_REASON, "detail": "agent version is not pinned in policy", "principal": {**VALID["principal"], "identity": {"verified": True}}},
         "control": {"kind": "control", "principal": {"agent_class": NAMED_CLASS, "agent_instance": NAMED}},
     }
     script = tmp_path / "rule.js"
@@ -227,4 +264,5 @@ def test_console_shows_an_unverified_caller_under_the_label(tmp_path):
     assert got["verified"] == [NAMED_CLASS, NAMED, True]
     assert got["unverified"] == [UNVERIFIED_PREFIX + NAMED_CLASS, UNVERIFIED_PREFIX + NAMED, False]
     assert got["unbound"] == [UNVERIFIED_PREFIX + NAMED_CLASS, UNVERIFIED_PREFIX + NAMED, False]
+    assert got["version"] == [NAMED_CLASS, NAMED, True]
     assert got["control"] == [NAMED_CLASS, NAMED, True]

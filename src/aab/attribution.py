@@ -6,9 +6,12 @@ the claim exactly as sent (it is evidence), and records two outcomes beside it:
 * ``principal.identity.verified`` is false when the identity proof did not
   verify. Anyone can send an ``X-AAB-Principal`` header naming any agent, so the
   claimed class and instance prove nothing.
-* ``reason`` is ``identity not bound to agent class`` when a proof verified but
-  that identity is not bound to the class it claimed. A ``did:key`` costs nothing
-  to make, so the class and instance it names prove nothing either.
+* ``reason`` is ``identity not bound to agent class`` with one of the
+  :data:`UNBOUND_DETAILS` when a proof verified but that identity is not bound to
+  the class it claimed (or the class is not enrolled). A ``did:key`` costs
+  nothing to make, so the class and instance it names prove nothing either. The
+  same reason also covers a bound identity running an unpinned or mis-attested
+  *version*; that agent is who it says it is, and stays attributed.
 
 Neither may be counted, replayed or shown as the named agent's activity. Views
 file them under ``unverified:<claimed name>`` instead, so an impersonation
@@ -27,12 +30,20 @@ UNVERIFIED_PREFIX = "unverified:"
 IDENTITY_REASON = "identity not verified"
 BINDING_REASON = "identity not bound to agent class"
 
-#: SQL over ``records.body``: true for a decision whose principal must not be attributed.
-#: Takes one parameter, :data:`BINDING_REASON`.
+#: The binding denials in which the identity was never tied to the class it named
+#: (``engine.ControlPlane._check_binding`` uses these constants).
+NOT_ENROLLED_DETAIL = "agent class is not enrolled in policy"
+NOT_BOUND_DETAIL = "verified identity is not bound to this agent class"
+CARD_CLASS_DETAIL = "agent card attests a different agent class"
+UNBOUND_DETAILS = (NOT_ENROLLED_DETAIL, NOT_BOUND_DETAIL, CARD_CLASS_DETAIL)
+
+#: SQL over ``records.body``: true for a decision whose principal must not be attributed,
+#: false otherwise (never NULL). Bind :data:`UNATTRIBUTABLE_PARAMS` in order.
 UNATTRIBUTABLE_SQL = (
-    "(kind = 'decision' AND (json_extract(body, '$.principal.identity.verified') = 0"
-    " OR json_extract(body, '$.reason') = ?))"
+    "(kind = 'decision' AND (coalesce(json_extract(body, '$.principal.identity.verified'), 1) = 0"
+    " OR (coalesce(json_extract(body, '$.reason'), '') = ? AND coalesce(json_extract(body, '$.detail'), '') IN (?, ?, ?))))"
 )
+UNATTRIBUTABLE_PARAMS = (BINDING_REASON, *UNBOUND_DETAILS)
 
 
 def attributable(record: dict) -> bool:
@@ -43,7 +54,7 @@ def attributable(record: dict) -> bool:
     identity = principal.get("identity") if isinstance(principal, dict) else None
     if isinstance(identity, dict) and identity.get("verified") is False:
         return False
-    return record.get("reason") != BINDING_REASON
+    return not (record.get("reason") == BINDING_REASON and record.get("detail") in UNBOUND_DETAILS)
 
 
 def unverified_label(name: Optional[str]) -> Optional[str]:

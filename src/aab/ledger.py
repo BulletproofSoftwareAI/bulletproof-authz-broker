@@ -28,7 +28,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .attribution import BINDING_REASON, UNATTRIBUTABLE_SQL, is_unverified_label, strip_label
+from .attribution import UNATTRIBUTABLE_PARAMS, UNATTRIBUTABLE_SQL, is_unverified_label, strip_label
 from .canonical import canonical_bytes, sha256_tagged, without
 from .crypto import SigningKey, verify
 from .ids import decision_id as new_decision_id
@@ -253,12 +253,12 @@ class Ledger:
         if is_unverified_label(name):
             rows = self._fetchall(
                 f"SELECT body FROM records WHERE ({column}=? AND {UNATTRIBUTABLE_SQL}) OR {column}=? ORDER BY seq LIMIT ?",
-                (strip_label(name), BINDING_REASON, name, limit),
+                (strip_label(name), *UNATTRIBUTABLE_PARAMS, name, limit),
             )
         else:
             rows = self._fetchall(
                 f"SELECT body FROM records WHERE {column}=? AND NOT {UNATTRIBUTABLE_SQL} ORDER BY seq LIMIT ?",
-                (name, BINDING_REASON, limit),
+                (name, *UNATTRIBUTABLE_PARAMS, limit),
             )
         return [json.loads(r[0]) for r in rows]
 
@@ -311,7 +311,7 @@ class Ledger:
             " json_extract(body, '$.reason'), json_extract(body, '$.would_be'),"
             f" CASE WHEN {UNATTRIBUTABLE_SQL} THEN 0 ELSE 1 END, count(*)"
             " FROM records WHERE kind = 'decision' AND ts >= ? GROUP BY 1, 2, 3, 4, 5, 6, 7",
-            (BINDING_REASON, since),
+            (*UNATTRIBUTABLE_PARAMS, since),
         )
 
     def pep_counts(self, since: str) -> tuple[list[tuple], list[tuple]]:

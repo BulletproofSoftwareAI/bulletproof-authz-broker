@@ -20,9 +20,11 @@ A minor version because the install needs an image with the new entrypoint: `ins
   under its class, `aab feed`, the console's decision feed, class activity and instance list
   showed them as that agent, an observation on one was filed under it, and cross-node
   reconstruction named it as the agent. They are now filed under `unverified:<name>`
-  (`aab/attribution.py`); replay `unverified:<name>` to see the impersonation attempts. The
-  ledger itself is unchanged: it still records the claim, as evidence. The console no longer
-  offers to freeze an instance named only by such a caller.
+  (`aab/attribution.py`); replay `unverified:<name>` to see the impersonation attempts.
+  Decision records are unchanged: they still record the claim, as evidence. A new observation
+  on such a decision records the `unverified:` label. A bound identity denied only for its
+  version (unpinned, or not what its card attests) is still attributed to its agent. The
+  console no longer offers to freeze an instance named only by such a caller.
 - Regression tests drive the broker's `aab-principal-v1` vectors (sha256 `64c246b6…`) through
   `decide` and check replay, stats, the CLI line, observations, reconstruction and the console.
 
