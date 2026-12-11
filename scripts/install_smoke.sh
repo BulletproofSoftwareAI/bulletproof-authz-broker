@@ -106,7 +106,9 @@ rc=$?
 uerr=$(sh "$ROOT/install.sh" --uninstall --purge 2>&1 >/dev/null)
 urc=$?
 set -e
-[ "$rc" = 1 ] && [ "$urc" = 1 ] || fail "a foreign compose.yaml was not refused (install $rc, purge $urc)"
+if [ "$rc" != 1 ] || [ "$urc" != 1 ]; then
+  fail "a foreign compose.yaml was not refused (install $rc, purge $urc)"
+fi
 case $err$uerr in *"was not written by this installer"*) ;; *) fail "foreign compose.yaml: unexpected message: $err $uerr" ;; esac
 [ "$(cat "$AAB_HOME/compose.yaml")" = 'services: {}' ] || fail "the foreign compose.yaml was changed"
 rm -f "$AAB_HOME/compose.yaml"
