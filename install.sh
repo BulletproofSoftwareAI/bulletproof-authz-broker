@@ -110,7 +110,9 @@ PROJECT=${PROJECT:-authz-broker}
 case $PORT in
   '' | *[!0-9]*) die "AAB_PORT must be a port number, not '$PORT'" ;;
 esac
-[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || die "AAB_PORT must be between 1 and 65535"
+if [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  die "AAB_PORT must be between 1 and 65535"
+fi
 case $BIND in
   '' | *[!0-9.]*) die "AAB_BIND must be an IPv4 address, not '$BIND'" ;;
 esac
