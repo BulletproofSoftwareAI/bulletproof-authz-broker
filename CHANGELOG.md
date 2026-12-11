@@ -9,6 +9,25 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 A minor version because the install needs an image with the new entrypoint: `install.sh` and
 `compose.yaml` pin this version's image, and the 0.2.2 image has no entrypoint.
 
+### Fixed
+
+- A caller whose claim did not hold was charged to the agent it named. The ledger records the
+  principal a caller *claimed*, with `principal.identity.verified` and, for a verified
+  identity not bound to the class it named, the reason `identity not bound to agent class`.
+  Anyone can send an `X-AAB-Principal` header naming any agent, and a `did:key` costs nothing
+  to make, so in both cases the named class and instance prove nothing. Yet `/v1/replay` and
+  `aab replay` listed such decisions in the named agent's history, `/v1/stats` counted them
+  under its class, `aab feed`, the console's decision feed, class activity and instance list
+  showed them as that agent, an observation on one was filed under it, and cross-node
+  reconstruction named it as the agent. They are now filed under `unverified:<name>`
+  (`aab/attribution.py`); replay `unverified:<name>` to see the impersonation attempts.
+  Decision records are unchanged: they still record the claim, as evidence. A new observation
+  on such a decision records the `unverified:` label. A bound identity denied only for its
+  version (unpinned, or not what its card attests) is still attributed to its agent. The
+  console no longer offers to freeze an instance named only by such a caller.
+- Regression tests drive the broker's `aab-principal-v1` vectors (sha256 `64c246b6…`) through
+  `decide` and check replay, stats, the CLI line, observations, reconstruction and the console.
+
 ### Added
 
 - `install.sh` (POSIX sh) checks prerequisites and pulls this version's release image. When

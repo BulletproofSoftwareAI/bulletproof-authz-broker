@@ -45,6 +45,7 @@ from typing import Any, Iterable, Optional
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
+from .attribution import attributed_principal
 from .canonical import without
 from .cards import CardError, issue_card, verify_card
 from .crypto import CryptoError, public_from_did_key, verify
@@ -446,7 +447,8 @@ def reconstruct(trails: dict[str, Iterable[dict]], decision_id: str) -> dict:
                 "decision_id": did,
                 "ts": rec.get("ts"),
                 "parent": chain[-1] if chain else None,
-                "principal": {k: (rec.get("principal") or {}).get(k) for k in ("agent_class", "agent_instance")},
+                # A caller whose claim did not hold is not named as the agent it claimed (aab.attribution).
+                "principal": {k: attributed_principal(rec).get(k) for k in ("agent_class", "agent_instance")},
                 "action": rec.get("action"),
                 "resource": rec.get("resource"),
                 "decision": rec.get("decision"),

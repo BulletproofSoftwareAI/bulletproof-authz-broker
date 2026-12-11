@@ -108,7 +108,25 @@ function utcFull(iso) {
 }
 const reasonKey = (r) => REASON_KEYS[r] || null;
 const isHard = (d) => d.kind === "decision" && d.decision === "deny" && HARD.has(reasonKey(d.reason));
-const principal = (d) => d.principal || {};
+// A caller whose claim did not hold (its identity proof did not verify, or the verified
+// identity is not bound to the class it named) is never shown as the agent it named: it is
+// filed under unverified:<name>, as aab/attribution.py does for replay, stats and the CLI.
+const UNVERIFIED = "unverified:";
+const BINDING_REASON = "identity not bound to agent class";
+// The binding denials in which the identity was never tied to the class it named; a bound
+// identity denied only for its version is who it says it is.
+const UNBOUND_DETAILS = ["agent class is not enrolled in policy", "verified identity is not bound to this agent class", "agent card attests a different agent class"];
+const unverifiedLabel = (n) => (n == null ? n : String(n).startsWith(UNVERIFIED) ? String(n) : UNVERIFIED + n);
+function attributable(d) {
+  if ((d.kind || "decision") !== "decision") return true;
+  const id = (d.principal || {}).identity;
+  if (id && id.verified === false) return false;
+  return !(d.reason === BINDING_REASON && UNBOUND_DETAILS.includes(d.detail));
+}
+const principal = (d) => {
+  const p = d.principal || {};
+  return attributable(d) ? p : { ...p, agent_class: unverifiedLabel(p.agent_class), agent_instance: unverifiedLabel(p.agent_instance), verified: false };
+};
 function outcomeChip(d) {
   if (d.kind === "control") return chip("control", (d.action || {}).capability || "control");
   if (d.kind === "observation") return chip("control", "observation");
@@ -599,7 +617,7 @@ function openRecord(d) {
       ${isDecision ? `<section><div class="eyebrow mb10">How this was decided</div>${traceFor(d)}</section>` : ""}
       <section class="row">
         <button class="btn" type="button" data-verify-record="${esc(d.seq)}" ${gate("verify")}>Verify signature and chain</button>${api("GET /v1/ledger/verify")}
-        ${inst ? `<button class="btn bad" type="button" data-freeze-inst="${esc(inst)}" ${gate("freeze")}>${isFrozenInstance(inst) ? "Unfreeze" : "Freeze"} ${esc(inst)}</button>${api(isFrozenInstance(inst) ? "POST /v1/unfreeze" : "POST /v1/freeze")}` : ""}
+        ${inst && attributable(d) ? `<button class="btn bad" type="button" data-freeze-inst="${esc(inst)}" ${gate("freeze")}>${isFrozenInstance(inst) ? "Unfreeze" : "Freeze"} ${esc(inst)}</button>${api(isFrozenInstance(inst) ? "POST /v1/unfreeze" : "POST /v1/freeze")}` : ""}
         ${inst ? `<button class="btn" type="button" data-replay="${esc(inst)}" ${gate("feed")}>Replay this instance</button>${api("GET /v1/replay")}` : ""}
       </section>
       <div id="drawer-slot"></div>

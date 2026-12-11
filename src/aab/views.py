@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Iterable
 
+from .attribution import unverified_label
 from .engine import REASONS
 from .grant import period_key
 from .policy import Policy, _jsonable
@@ -96,7 +97,7 @@ def stats_view(counts: Iterable[tuple], now: datetime, hours: int) -> dict:
     totals = {"allow": 0, "deny": 0, "escalate": 0, "would_deny": 0}
     deny_by: dict[str, int] = {}
     by_class: dict[str, dict[str, int]] = {}
-    for hour, outcome, cls, failed_axis, reason, would_be, n in counts:
+    for hour, outcome, cls, failed_axis, reason, would_be, attributable, n in counts:
         if outcome not in ("allow", "deny", "escalate"):
             continue
         b = index.get(f"{hour}:00:00Z")
@@ -110,7 +111,9 @@ def stats_view(counts: Iterable[tuple], now: datetime, hours: int) -> dict:
         if outcome == "deny":
             k = deny_key(failed_axis, reason)
             deny_by[k] = deny_by.get(k, 0) + n
-        c = by_class.setdefault(cls or "unknown", {"allow": 0, "deny": 0, "escalate": 0})
+        # A class the caller only claimed is filed apart from the real one (aab.attribution).
+        label = (cls or "unknown") if attributable else unverified_label(cls or "unknown")
+        c = by_class.setdefault(label, {"allow": 0, "deny": 0, "escalate": 0})
         c[outcome] += n
     return {
         "window_hours": hours,
