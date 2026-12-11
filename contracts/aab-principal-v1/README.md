@@ -11,7 +11,7 @@ step.
 |---|---|
 | `vectors.json` | The vectors. Generated; never edit by hand. |
 | `SHA256SUMS` | sha256 of `vectors.json`. Consumers pin this value. |
-| `generate.py` | Builds `vectors.json` from the broker's own code (`aab.crypto`, `aab.pep.a2a`, `aab.identity`). |
+| `generate.py` | Builds `vectors.json` from the broker's own code (`aab.crypto`, `aab.pep.a2a`, `aab.identity`, `aab.canonical`, `aab.models`). |
 
 `tests/test_contract_aab_principal_v1.py` regenerates the file and fails if it
 differs from the committed bytes, then runs every vector through the broker's
@@ -43,6 +43,7 @@ X-AAB-Principal: base64url(JSON principal)        # RFC 4648 §5, no padding
   integer `iat` and `exp`, `agent_instance` = the principal's instance, and
   optionally `request_digest` (see below).
 - A header longer than `max_header_bytes` (48,000) is refused before decoding.
+  No vector covers this rule, because the vector would be 48 KB.
 
 These vectors cover the `did` scheme, which is the one agents sign themselves.
 `spiffe` and `agent-card` identities use the same header and are covered by the
@@ -50,21 +51,27 @@ broker's own tests (`tests/test_identity.py`).
 
 ## Verification rules the vectors pin
 
-With `now` in whole seconds, the verifier's `audience`, `proof_max_age_s`
-(default 300) and `clock_skew_s` (60):
+The rules use `now` in whole seconds and the verifier's `audience`,
+`proof_max_age_s` (default 300) and `clock_skew_s` (60). They are checked in
+this order, and a proof with several defects gets the code of the first rule
+it fails:
 
 1. Header present (`missing_header`), base64url of a JSON principal object
    (`malformed_header`).
-2. The JWS parses (`malformed_proof`), `alg` is one the verifier allows and that
-   matches the key (`alg_not_allowed`), and the signature verifies against the
-   key `subject` names (`bad_signature`).
-3. `iss` and `sub` equal `subject`. `aud` is the audience
-   (`audience_mismatch`).
-4. `iat > now + clock_skew_s` means `not_yet_valid`. **`now >= exp` means
+2. The JWS parses into three base64url segments with a JSON header and
+   payload (`malformed_proof`). An empty signature segment counts as
+   unparseable, so an unsigned `alg: none` token is `malformed_proof`.
+3. `alg` is one the verifier allows and that matches the key
+   (`alg_not_allowed`).
+4. The signature verifies against the key `subject` names (`bad_signature`).
+5. `iss` and `sub` equal `subject` (`issuer_mismatch`), and `aud` is the
+   audience (`audience_mismatch`).
+6. `iat` and `exp` are JSON integers (`malformed_claims`).
+7. `iat > now + clock_skew_s` means `not_yet_valid`. **`now >= exp` means
    `expired`**: `exp` itself is already expired.
-5. `exp - iat > proof_max_age_s` means `lifetime_exceeded`.
-6. `agent_instance` in the claims equals the principal's (`instance_mismatch`).
-7. If the proof has `request_digest`, it must equal the digest the verifier
+8. `exp - iat > proof_max_age_s` means `lifetime_exceeded`.
+9. `agent_instance` in the claims equals the principal's (`instance_mismatch`).
+10. If the proof has `request_digest`, it must equal the digest the verifier
    computes for the request it received (`request_mismatch`).
 
 A `valid` vector means only that the **identity** verifies. Whether that

@@ -138,6 +138,8 @@ ERROR_CODES = {
     "proof is bound to a different request": "request_mismatch",
     "proof: invalid base64url": "malformed_proof",
     "proof: malformed compact JWS": "malformed_proof",
+    "proof iss/sub must be the agent's did:key": "issuer_mismatch",
+    "proof needs integer iat and exp": "malformed_claims",
 }
 
 
@@ -242,6 +244,19 @@ def build() -> dict:
         "alg-none-signed",
         "Proof whose header says alg none, carrying a valid Ed25519 signature by the agent's key.",
         encode_header(principal_for(agent.did, _alg_none(claims_for(agent.did, iat=T0, ttl=TTL), agent))),
+        T0,
+    )
+
+    add(
+        "issuer-mismatch",
+        "Proof signed by the agent's key, but its iss names a different did:key.",
+        encode_header(principal_for(agent.did, jws_sign_eddsa(agent, dict(claims_for(agent.did, iat=T0, ttl=TTL), iss=other.did)))),
+        T0,
+    )
+    add(
+        "non-integer-iat",
+        "Proof iat is a JSON string of digits, not an integer.",
+        encode_header(principal_for(agent.did, jws_sign_eddsa(agent, {**claims_for(agent.did, iat=T0, ttl=TTL), "iat": "1765300000"}))),
         T0,
     )
 

@@ -26,7 +26,9 @@
     "bad_signature",
     "expired",
     "instance_mismatch",
+    "issuer_mismatch",
     "lifetime_exceeded",
+    "malformed_claims",
     "malformed_header",
     "malformed_proof",
     "missing_header",
@@ -405,6 +407,56 @@
         "valid": false,
         "error": "alg_not_allowed",
         "broker_detail": "proof: JWS algorithm not allowed"
+      }
+    },
+    {
+      "id": "issuer-mismatch",
+      "description": "Proof signed by the agent's key, but its iss names a different did:key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3QyTkdab2RVcE9aWEJuWjFSTVVUUk1kRmxUYzJsWlJtRjVhbTkyVEdveFpuQkxUV1Z4WlRsemN6SkhkeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLmxhYTJrUG9yNVN3dlVLdmItSmJucGlkLTkxWG5YeUQ5dU9CU2xQRm4wZHRHWk15QVg3SzhjcER2eHpaLVhwc0kyVVZVLXpqNmthN3FPcUhEbk12NERRIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWt2NGZodUpOZXBnZ1RMUTRMdFlTc2lZRmF5am92TGoxZnBLTWVxZTlzczJHdyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.laa2kPor5SwvUKvb-Jbnpid-91XnXyD9uOBSlPFn0dtGZMyAX7K8cpDvxzZ-XpsI2UVU-zj6ka7qOqHDnMv4DQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "issuer_mismatch",
+        "broker_detail": "proof iss/sub must be the agent's did:key"
+      }
+    },
+    {
+      "id": "non-integer-iat",
+      "description": "Proof iat is a JSON string of digits, not an integer.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb2lNVGMyTlRNd01EQXdNQ0lzSW1semN5STZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSWl3aWMzVmlJam9pWkdsa09tdGxlVHA2TmsxcmJtVk5hMXB4ZDNGU2FWVTFiVXA2VTBjemEwUjNlblE1VURoRE5UbE9ORTVIVkdaQ1RHWlRSMFUzWXpjaWZRLm9CS3ZFMGxGTHg3SUE1VVVEUThIN1NkNzNoUU9HQ19iQVVZRXg5SjBxbkxJRHdVcklwenl6MXNRWXdtemNVT2VDbjJOWmNnS1gyd1FOWkx5M003dEJBIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoiMTc2NTMwMDAwMCIsImlzcyI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3Iiwic3ViIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzcifQ.oBKvE0lFLx7IA5UUDQ8H7Sd73hQOGC_bAUYEx9J0qnLIDwUrIpzyz1sQYwmzcUOeCn2NZcgKX2wQNZLy3M7tBA"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_claims",
+        "broker_detail": "proof needs integer iat and exp"
       }
     },
     {
