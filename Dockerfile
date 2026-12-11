@@ -19,7 +19,8 @@ RUN apt-get update \
 RUN useradd --system --uid 10001 --home-dir /var/lib/aab --create-home --shell /usr/sbin/nologin aab
 COPY --from=deps /opt/aab /opt/aab
 COPY src /app/src
-COPY --chmod=0755 docker/entrypoint.sh /usr/local/bin/aab-entrypoint
+COPY docker/entrypoint.sh /usr/local/bin/aab-entrypoint
+RUN chmod 0755 /usr/local/bin/aab-entrypoint
 # Default layout: all state on the /var/lib/aab volume. On the first `serve` with this
 # layout the entrypoint creates the node (key, starter policy, tokens) inside the
 # container; see docker/entrypoint.sh. To bring your own files instead, mount them

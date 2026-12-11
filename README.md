@@ -49,8 +49,10 @@ cd bulletproof-authz-broker
 sh install.sh
 ```
 
-It pulls the release image (or, from a checkout, builds it when no release image is
-available; `--build` always builds), starts the broker on `http://127.0.0.1:8440` and waits
+It tries to pull this version's release image,
+`ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:<version>`. Until that image is
+published, or when it can't be pulled, it builds the image from the checkout instead;
+`--build` always builds. It then starts the broker on `http://127.0.0.1:8440` and waits
 until `/health` answers. On the first start the container creates the node itself: its
 Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `operator` and
 `approver` tokens. The tokens are shown once (or written to a 0600 file with
@@ -61,7 +63,7 @@ Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `
 | Re-run `sh install.sh` | Safe: keeps the node, its tokens and its ledger; upgrades the image in place |
 | `sh install.sh --uninstall` | Removes the container and network; keeps the data volume, so a re-install brings the same node back |
 | `sh install.sh --uninstall --purge` | Also deletes the data volume (node key, tokens, ledger), the image and the install files |
-| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`; remembered in `$AAB_HOME/.env` |
+| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`. All are written to `$AAB_HOME/.env` for plain `docker compose` use there. A re-run reads back the port, address and project, but picks the image afresh so that it upgrades |
 
 What it runs is [`compose.yaml`](compose.yaml): one non-root container with a read-only root
 filesystem, no capabilities, published on loopback only, and one named volume

@@ -9,19 +9,22 @@
 #   sh install.sh --uninstall --purge  also delete the data volume (node key, tokens, ledger),
 #                                      the image and the files in $AAB_HOME
 #
-# Settings, from the environment (each run remembers them in $AAB_HOME/.env):
+# Settings, from the environment. Each run writes them to $AAB_HOME/.env, so plain
+# `docker compose` commands there use the same ones; the next run reads back the port,
+# address and project, but picks the image afresh (so a re-run upgrades it):
 #   AAB_HOME     directory for compose.yaml and .env     (default: ~/authz-broker)
 #   AAB_PORT     host port                               (default: 8440)
 #   AAB_BIND     host IPv4 address to publish on         (default: 127.0.0.1)
 #   AAB_PROJECT  compose project name                    (default: authz-broker)
-#   AAB_IMAGE    image to run, or to build with --build  (default: the release image)
+#   AAB_IMAGE    image to run, or to build with --build  (default: the release image
+#                of this version; from a checkout, built locally if it cannot be pulled)
 #
 # The node's key, starter policy and tokens are created inside the container on its
 # first start; no credential is ever passed on a command line. Re-running keeps the
 # node, its tokens and its ledger. Needs Docker with the compose plugin, and curl.
 set -eu
 
-VERSION=0.2.2
+VERSION=0.3.0
 REGISTRY_IMAGE=ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:$VERSION
 LOCAL_IMAGE=bulletproof-authz-broker:$VERSION-local
 SERVICE=authz-broker
@@ -137,6 +140,12 @@ command -v docker >/dev/null 2>&1 || die "docker is not installed (https://docs.
 docker compose version >/dev/null 2>&1 || die "the docker compose plugin is not installed"
 docker info >/dev/null 2>&1 || die "cannot reach the Docker daemon: is it running, and may this user use it?"
 
+# Never overwrite, run or delete a compose.yaml this script did not write.
+if [ -f "$HOME_DIR/compose.yaml" ] &&
+  ! head -n 1 "$HOME_DIR/compose.yaml" | grep -q '^# Agent Authorization Broker (PDP), standalone\.'; then
+  die "$HOME_DIR/compose.yaml was not written by this installer; set AAB_HOME to another directory"
+fi
+
 # --- uninstall -------------------------------------------------------------------
 if [ "$UNINSTALL" = 1 ]; then
   if [ ! -f "$HOME_DIR/compose.yaml" ]; then
@@ -213,11 +222,13 @@ cat > compose.yaml <<'COMPOSE'
 # Console: http://127.0.0.1:8440/console/ (sign in with the operator token).
 # Optional settings go in a .env file beside this one: AAB_PORT, AAB_BIND, AAB_SIEM_URL /
 # AAB_SIEM_TOKEN, AAB_ADMIN_WRITES, AAB_LEDGER_SYNC (see docs/OPERATIONS.md, "Environment").
-# The broker runs alone: no other Bulletproof tool is needed.
+# The image defaults to this version's release; AAB_IMAGE picks another (install.sh sets it
+# when it built the image from a checkout). The broker runs alone: no other Bulletproof tool
+# is needed.
 name: authz-broker
 services:
   authz-broker:
-    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.2.2}
+    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.0}
     restart: unless-stopped
     ports:
       - "${AAB_BIND:-127.0.0.1}:${AAB_PORT:-8440}:8440"

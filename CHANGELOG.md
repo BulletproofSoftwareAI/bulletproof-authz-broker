@@ -4,15 +4,21 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased — one-command standalone install
+## 0.3.0 — unreleased — one-command standalone install
+
+A minor version because the install needs an image with the new entrypoint: `install.sh` and
+`compose.yaml` pin this version's image, and the 0.2.2 image has no entrypoint.
 
 ### Added
 
-- `install.sh` (POSIX sh): checks prerequisites, pulls the release image (or builds it from a
-  checkout; `--build` always builds), starts the broker, waits for `/health` and prints the URL,
-  node id and next step. Re-running keeps the node; `--uninstall` keeps the data volume and
-  `--uninstall --purge` deletes it, the image and the install files. `--tokens-out FILE` writes
-  the first-run tokens to a 0600 file instead of the terminal.
+- `install.sh` (POSIX sh) checks prerequisites and pulls this version's release image. When
+  that image can't be pulled, it builds the image from the checkout instead; `--build` always
+  builds. It starts the broker, waits for `/health` and prints the URL, node id and next step.
+  - It refuses a busy port and a `compose.yaml` it did not write.
+  - Re-running keeps the node.
+  - `--uninstall` keeps the data volume; `--uninstall --purge` deletes it, the image and the
+    install files.
+  - `--tokens-out FILE` writes the first-run tokens to a 0600 file instead of the terminal.
 - `compose.yaml`: one hardened service (read-only root, no capabilities, no-new-privileges),
   published on 127.0.0.1 by default, with a named volume for the node key, policy, tokens and
   ledger.

@@ -98,6 +98,20 @@ set -e
 case $err in *"could not pull bulletproof-authz-broker-smoke-absent:none"*) ;; *) fail "missing image: unexpected message: $err" ;; esac
 [ ! -e "$AAB_HOME" ] || fail "install of a missing image wrote $AAB_HOME"
 pass "refuses an image it cannot get, before writing anything"
+mkdir -p "$AAB_HOME"
+printf 'services: {}\n' > "$AAB_HOME/compose.yaml"
+set +e
+err=$(sh "$ROOT/install.sh" --build 2>&1 >/dev/null)
+rc=$?
+uerr=$(sh "$ROOT/install.sh" --uninstall --purge 2>&1 >/dev/null)
+urc=$?
+set -e
+[ "$rc" = 1 ] && [ "$urc" = 1 ] || fail "a foreign compose.yaml was not refused (install $rc, purge $urc)"
+case $err$uerr in *"was not written by this installer"*) ;; *) fail "foreign compose.yaml: unexpected message: $err $uerr" ;; esac
+[ "$(cat "$AAB_HOME/compose.yaml")" = 'services: {}' ] || fail "the foreign compose.yaml was changed"
+rm -f "$AAB_HOME/compose.yaml"
+rmdir "$AAB_HOME"
+pass "leaves a compose.yaml it did not write alone (install and purge)"
 
 # 1. First install, from this checkout.
 sh "$ROOT/install.sh" --build --tokens-out "$TOKENS"

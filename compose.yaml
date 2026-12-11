@@ -6,11 +6,13 @@
 # Console: http://127.0.0.1:8440/console/ (sign in with the operator token).
 # Optional settings go in a .env file beside this one: AAB_PORT, AAB_BIND, AAB_SIEM_URL /
 # AAB_SIEM_TOKEN, AAB_ADMIN_WRITES, AAB_LEDGER_SYNC (see docs/OPERATIONS.md, "Environment").
-# The broker runs alone: no other Bulletproof tool is needed.
+# The image defaults to this version's release; AAB_IMAGE picks another (install.sh sets it
+# when it built the image from a checkout). The broker runs alone: no other Bulletproof tool
+# is needed.
 name: authz-broker
 services:
   authz-broker:
-    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.2.2}
+    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.0}
     restart: unless-stopped
     ports:
       - "${AAB_BIND:-127.0.0.1}:${AAB_PORT:-8440}:8440"
