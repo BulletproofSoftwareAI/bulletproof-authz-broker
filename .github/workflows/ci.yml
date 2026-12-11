@@ -33,6 +33,25 @@ jobs:
         # No arguments: every requirements*.txt at the root, and the files they include.
         run: python3 scripts/check_pin_cooldown.py
 
+  install-standalone:
+    # Zero siblings: a clean runner with Docker and no other Bulletproof tool (no gateway,
+    # memory, event router or anything else). The one-command install builds this commit's
+    # image and must answer /v1/decide with a signed decision; then it is re-run (same node,
+    # no new tokens), uninstalled (data volume kept), reinstalled (same node and ledger) and
+    # purged (nothing left). The same script runs locally; see scripts/install_smoke.sh.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Shell scripts lint clean as POSIX sh
+        run: shellcheck -s sh install.sh docker/entrypoint.sh scripts/install_smoke.sh
+      - name: Install, decide, re-run, uninstall, reinstall, purge
+        env:
+          AAB_SMOKE_EXPECT_CLEAN: "1"
+        run: |
+          export AAB_HOME="$HOME/authz-broker" AAB_PROJECT=authz-broker
+          sh scripts/install_smoke.sh
+
   gateway-e2e:
     # The A2A adapter end to end: the real gateway, patched, against a real PDP.
     # If bulletproof-a2a-gateway is private, add a read-only token as the

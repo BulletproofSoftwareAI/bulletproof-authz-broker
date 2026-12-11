@@ -2,7 +2,23 @@
 
 ## Install
 
-Python 3.12. Dependencies are hash-pinned.
+With Docker: `sh install.sh` (see the README's Install section). It runs `compose.yaml`;
+the container's entrypoint (`docker/entrypoint.sh`, in the image as `aab-entrypoint`)
+creates the node on the first start and keeps the tokens in
+`/var/lib/aab/first-run-tokens.json` (0600) only until they are taken:
+
+```bash
+docker compose exec authz-broker aab-entrypoint first-run-tokens          # print them
+docker compose exec authz-broker aab-entrypoint forget-first-run-tokens   # then delete them
+```
+
+Every `aab` command runs the same way inside the container, against the volume's files
+(`aab-entrypoint enroll …`, `aab-entrypoint verify-ledger`, `aab-entrypoint token create …`).
+The entrypoint never creates a node over an existing ledger or a partial node, nor when
+`AAB_SIGNING_KEY`, `AAB_POLICY` or `AAB_TOKENS_FILE` point at your own mounted files;
+`AAB_AUTO_INIT=0` turns creation off.
+
+From source: Python 3.12. Dependencies are hash-pinned.
 
 ```bash
 python3.12 -m venv .venv
