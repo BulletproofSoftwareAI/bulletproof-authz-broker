@@ -4,7 +4,7 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## 0.3.0 — unreleased — one-command standalone install
+## 0.3.0 — 2026-12-11 — one-command standalone install
 
 A minor version because the install needs an image with the new entrypoint: `install.sh` and
 `compose.yaml` pin this version's image, and the 0.2.2 image has no entrypoint.
