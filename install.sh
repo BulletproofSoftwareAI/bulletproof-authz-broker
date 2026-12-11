@@ -15,7 +15,8 @@
 #   AAB_HOME     directory for compose.yaml and .env     (default: ~/authz-broker)
 #   AAB_PORT     host port                               (default: 8440)
 #   AAB_BIND     host IPv4 address to publish on         (default: 127.0.0.1)
-#   AAB_PROJECT  compose project name                    (default: authz-broker)
+#   AAB_PROJECT  compose project name                    (default: authz-broker; fixed once
+#                installed: a different value for the same AAB_HOME is refused)
 #   AAB_IMAGE    image to run, or to build with --build  (default: the release image
 #                of this version; from a checkout, built locally if it cannot be pulled)
 #
@@ -107,8 +108,17 @@ PORT=${AAB_PORT:-$(env_get AAB_PORT)}
 PORT=${PORT:-8440}
 BIND=${AAB_BIND:-$(env_get AAB_BIND)}
 BIND=${BIND:-127.0.0.1}
-PROJECT=${AAB_PROJECT:-$(env_get COMPOSE_PROJECT_NAME)}
+SAVED_PROJECT=$(env_get COMPOSE_PROJECT_NAME)
+PROJECT=${AAB_PROJECT:-$SAVED_PROJECT}
 PROJECT=${PROJECT:-authz-broker}
+
+# An install directory belongs to the one compose project recorded in its .env. A
+# different AAB_PROJECT (say, left exported from another install) must not make this run
+# remove that project's containers or delete its data volume, nor re-point this
+# directory at a second project and orphan the first one.
+if [ -n "$SAVED_PROJECT" ] && [ "$PROJECT" != "$SAVED_PROJECT" ]; then
+  die "$HOME_DIR is the install of compose project '$SAVED_PROJECT' (data volume ${SAVED_PROJECT}_aab-data), but AAB_PROJECT=$PROJECT names a different one; nothing was changed. Unset AAB_PROJECT to act on '$SAVED_PROJECT', or set AAB_HOME to the directory of the '$PROJECT' install."
+fi
 
 case $PORT in
   '' | *[!0-9]*) die "AAB_PORT must be a port number, not '$PORT'" ;;

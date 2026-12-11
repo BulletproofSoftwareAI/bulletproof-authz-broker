@@ -192,6 +192,22 @@ printf '%s\n' "$out" | grep -q 'Existing node' || fail "second run did not repor
 [ "$(health_field node_id)" = "$node1" ] || fail "second run changed the node id"
 pass "re-run: same node, no new tokens"
 
+# 3b. Another project name for this install directory is refused, so a stray AAB_PROJECT
+#     cannot purge this install's data or re-point the directory.
+for args in "--uninstall --purge" "--uninstall" ""; do
+  set +e
+  # shellcheck disable=SC2086 # $args is a word list on purpose
+  err=$(AAB_PROJECT="$AAB_PROJECT-other" sh "$ROOT/install.sh" $args 2>&1 >/dev/null)
+  rc=$?
+  set -e
+  [ "$rc" = 1 ] || fail "'install.sh $args' with another AAB_PROJECT exited $rc, want 1"
+  case $err in *"is the install of compose project '$AAB_PROJECT'"*) ;; *) fail "another AAB_PROJECT: unexpected message: $err" ;; esac
+done
+[ "$(project_containers | wc -l | tr -d ' ')" = 1 ] || fail "a refused run changed the containers"
+docker volume inspect "$VOLUME" >/dev/null 2>&1 || fail "a refused run deleted the data volume"
+[ "$(health_field node_id)" = "$node1" ] || fail "a refused run changed the node"
+pass "another AAB_PROJECT is refused for this install (purge, uninstall, install); nothing changed"
+
 # 4. Uninstall keeps the data volume.
 sh "$ROOT/install.sh" --uninstall
 [ -z "$(project_containers)" ] || fail "uninstall left containers"
