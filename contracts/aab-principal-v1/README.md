@@ -61,15 +61,17 @@ it fails:
 1. Header present (`missing_header`), base64url of a JSON principal object
    (`malformed_header`).
 2. The JWS parses into three base64url segments with a JSON header and
-   payload (`malformed_proof`). An empty signature segment counts as
+   payload, and the header's `kid`, if present, is a string
+   (`malformed_proof`). An empty signature segment counts as
    unparseable, so an unsigned `alg: none` token is `malformed_proof`.
-3. `alg` is one the verifier allows (`alg_not_allowed`), and the header has
-   no `crit` (`crit_unsupported`).
+3. `alg` is a string the verifier allows (`alg_not_allowed`), and the header's
+   `crit`, if present, is empty (`crit_unsupported`). JSON `true`, a non-empty
+   string and a non-empty list are all refused.
 4. The signature verifies against the key `subject` names, using an `alg`
    that fits that key (`bad_signature`). An allowed `alg` that does not fit an
    Ed25519 key, such as `ES256`, fails here as `bad_signature`.
 5. `iss` and `sub` equal `subject` (`issuer_mismatch`), and `aud` is the
-   audience (`audience_mismatch`).
+   audience or a list containing it (`audience_mismatch`).
 6. `iat` and `exp` are JSON integers (`malformed_claims`). The broker's check
    also lets `true`/`false` through as 1/0, but such a proof always fails a
    later rule.

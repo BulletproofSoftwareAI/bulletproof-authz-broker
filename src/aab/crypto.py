@@ -294,11 +294,15 @@ def jws_verify(token: str, keys: list[dict] | dict[str, Any]) -> tuple[dict, dic
     """
     header, claims, signing_input, sig = jws_decode_unverified(token)
     alg = header.get("alg")
-    if alg not in _ALLOWED_JWS_ALGS:
+    # The header is attacker-controlled JSON: a list or object here must be a
+    # refusal, not an unhashable-type TypeError escaping the verifier.
+    if not isinstance(alg, str) or alg not in _ALLOWED_JWS_ALGS:
         raise CryptoError("JWS algorithm not allowed")
     if header.get("crit"):
         raise CryptoError("JWS crit extensions are not supported")
     kid = header.get("kid")
+    if kid is not None and not isinstance(kid, str):
+        raise CryptoError("malformed compact JWS")
     candidates: list[Any] = []
     if isinstance(keys, dict):
         # A mapping is a caller-chosen key set (e.g. the one key a did:key

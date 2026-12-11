@@ -23,12 +23,15 @@ from pathlib import Path
 
 import pytest
 import yaml
+from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from aab.crypto import SigningKey, jws_sign_eddsa
 from aab.engine import ControlPlane
 from aab.identity import CLOCK_SKEW_S, IdentityError, IdentityVerifier
 from aab.ledger import Ledger
+from aab.server import create_app
+from aab.auth import TokenEntry, TokenStore
 from aab.broker import CredentialBroker
 from aab.models import DecideRequest, Principal
 from aab.pep.a2a import MAX_HEADER_BYTES, PRINCIPAL_HEADER, a2a_request, decode_header
@@ -163,6 +166,21 @@ def test_decide_end_to_end_passes_vector(vector, tmp_path):
     assert decision["reason"] == "identity not verified"
     record = list(plane.ledger.iter_kind("decision"))[-1]
     assert record["detail"] == vector["expect"]["broker_detail"]
+
+
+@pytest.mark.parametrize("vid", ["alg-list", "kid-list"])
+def test_unhashable_header_fields_are_a_deny_not_a_500(vid, tmp_path):
+    """Regression: a list-valued alg or kid in the proof header raised TypeError
+    out of jws_verify, so /v1/decide answered 500 and a gateway recorded an
+    outage. It is a malformed identity: 200 with a signed deny."""
+    v = BY_ID[vid]
+    plane = _plane(tmp_path, v["now"])
+    tokens = TokenStore([TokenEntry("gateway", hashlib.sha256(b"pep").digest(), frozenset({"pep"}))])
+    client = TestClient(create_app(plane, tokens), raise_server_exceptions=False)
+    body = a2a_request(decode_header(v["header"]), v["request"]["target_agent_id"])
+    r = client.post("/v1/decide", json=body, headers={"Authorization": "Bearer pep"})
+    assert r.status_code == 200, r.text
+    assert r.json()["decision"] == "deny" and r.json()["reason"] == "identity not verified"
 
 
 def test_malformed_and_missing_headers_never_reach_decide():

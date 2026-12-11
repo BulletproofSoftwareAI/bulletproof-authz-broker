@@ -461,6 +461,102 @@
       }
     },
     {
+      "id": "alg-list",
+      "description": "Header alg is a JSON list, not a string.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9sc2lSV1JFVTBFaVhTd2lkSGx3SWpvaVNsZFVJbjAuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLjNBQWdqRmpjcmRXRzMzdlR0dUpFbWVIcms3TE1BdkdVVlREbi1IbjR3WERjWXNwS1BfX0xkU2hMSU9DWDZLSDNobERBZzdEeDhSZWdUMTgzSGwyOUJnIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOlsiRWREU0EiXSwidHlwIjoiSldUIn0.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.3AAgjFjcrdWG33vTtuJEmeHrk7LMAvGUVTDn-Hn4wXDcYspKP__LdShLIOCX6KH3hlDAg7Dx8RegT183Hl29Bg"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "alg_not_allowed",
+        "broker_detail": "proof: JWS algorithm not allowed"
+      }
+    },
+    {
+      "id": "kid-list",
+      "description": "Header kid is a JSON list, not a string.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltdHBaQ0k2V3lKaFoyVnVkQ0pkTENKMGVYQWlPaUpLVjFRaWZRLmV5SmhaMlZ1ZEY5cGJuTjBZVzVqWlNJNkltNW9hVjkyWldOMGIzSmZNU0lzSW1GMVpDSTZJbUZoWWlJc0ltVjRjQ0k2TVRjMk5UTXdNREV5TUN3aWFXRjBJam94TnpZMU16QXdNREF3TENKcGMzTWlPaUprYVdRNmEyVjVPbm8yVFd0dVpVMXJXbkYzY1ZKcFZUVnRTbnBUUnpOclJIZDZkRGxRT0VNMU9VNDBUa2RVWmtKTVpsTkhSVGRqTnlJc0luTjFZaUk2SW1ScFpEcHJaWGs2ZWpaTmEyNWxUV3RhY1hkeFVtbFZOVzFLZWxOSE0ydEVkM3AwT1ZBNFF6VTVUalJPUjFSbVFreG1VMGRGTjJNM0luMC5GYXg3WVRxT0I3c1NEem9YazQ5T1l6M05HazhPOVJpUDd6WC1UanJDd0lxcHZQdDNsUVNSM3B5S3haeWpVVnlpUmY0dDhBeW5Zbm9vaExJTDNpcHlDUSJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImtpZCI6WyJhZ2VudCJdLCJ0eXAiOiJKV1QifQ.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.Fax7YTqOB7sSDzoXk49OYz3NGk8O9RiP7zX-TjrCwIqpvPt3lQSR3pyKxZyjUVyiRf4t8AynYnoohLIL3ipyCQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "malformed_proof",
+        "broker_detail": "proof: malformed compact JWS"
+      }
+    },
+    {
+      "id": "aud-list",
+      "description": "Proof aud is a list that contains the audience: accepted.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNld5SnZkR2hsY2kxd1pIQWlMQ0poWVdJaVhTd2laWGh3SWpveE56WTFNekF3TVRJd0xDSnBZWFFpT2pFM05qVXpNREF3TURBc0ltbHpjeUk2SW1ScFpEcHJaWGs2ZWpaTmEyNWxUV3RhY1hkeFVtbFZOVzFLZWxOSE0ydEVkM3AwT1ZBNFF6VTVUalJPUjFSbVFreG1VMGRGTjJNM0lpd2ljM1ZpSWpvaVpHbGtPbXRsZVRwNk5rMXJibVZOYTFweGQzRlNhVlUxYlVwNlUwY3phMFIzZW5RNVVEaEROVGxPTkU1SFZHWkNUR1pUUjBVM1l6Y2lmUS5sNTM5bk9ubWtNN3FxTERlcy10R0c4NWZ4aXJwZEh5TW9pNDl3X3I4bUJnSmI1RVNVV3BFTW1sdXRhSHhLSmtiSHJNR0o5T2ZNcENza3RUVU1ydHdEUSJ9fQ",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6WyJvdGhlci1wZHAiLCJhYWIiXSwiZXhwIjoxNzY1MzAwMTIwLCJpYXQiOjE3NjUzMDAwMDAsImlzcyI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3Iiwic3ViIjoiZGlkOmtleTp6Nk1rbmVNa1pxd3FSaVU1bUp6U0cza0R3enQ5UDhDNTlONE5HVGZCTGZTR0U3YzcifQ.l539nOnmkM7qqLDes-tGG85fxirpdHyMoi49w_r8mBgJb5ESUWpEMmlutaHxKJkbHrMGJ9OfMpCsktTUMrtwDQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": true
+      }
+    },
+    {
+      "id": "crit-empty",
+      "description": "Header carries an empty crit list: accepted (only a non-empty crit is refused).",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltTnlhWFFpT2x0ZExDSjBlWEFpT2lKS1YxUWlmUS5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuX3ZuTTF3NjBTWFI4YVNSaHJuN0hlQTFEaU43NXZxM2VmYVVMR2czZHJFM1NfS2E3YXUtTXVvYTdHeUVsX3VZbTBrTldSeUR3SEVsVTVSb1ZKQ0t1QVEifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImNyaXQiOltdLCJ0eXAiOiJKV1QifQ.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0._vnM1w60SXR8aSRhrn7HeA1DiN75vq3efaULGg3drE3S_Ka7au-Muoa7GyEl_uYm0kNWRyDwHElU5RoVJCKuAQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": true
+      }
+    },
+    {
       "id": "issuer-mismatch",
       "description": "Proof signed by the agent's key, but its iss names a different did:key.",
       "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3QyTkdab2RVcE9aWEJuWjFSTVVUUk1kRmxUYzJsWlJtRjVhbTkyVEdveFpuQkxUV1Z4WlRsemN6SkhkeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLmxhYTJrUG9yNVN3dlVLdmItSmJucGlkLTkxWG5YeUQ5dU9CU2xQRm4wZHRHWk15QVg3SzhjcER2eHpaLVhwc0kyVVZVLXpqNmthN3FPcUhEbk12NERRIn19",

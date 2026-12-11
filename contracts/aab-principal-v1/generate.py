@@ -268,6 +268,30 @@ def build() -> dict:
         T0,
     )
     add(
+        "alg-list",
+        "Header alg is a JSON list, not a string.",
+        encode_header(principal_for(agent.did, _with_header(claims_for(agent.did, iat=T0, ttl=TTL), {"alg": ["EdDSA"], "typ": "JWT"}, agent))),
+        T0,
+    )
+    add(
+        "kid-list",
+        "Header kid is a JSON list, not a string.",
+        encode_header(principal_for(agent.did, _with_header(claims_for(agent.did, iat=T0, ttl=TTL), {"alg": "EdDSA", "kid": ["agent"], "typ": "JWT"}, agent))),
+        T0,
+    )
+    add(
+        "aud-list",
+        "Proof aud is a list that contains the audience: accepted.",
+        encode_header(principal_for(agent.did, signed(audience=["other-pdp", AUDIENCE]))),
+        T0,
+    )
+    add(
+        "crit-empty",
+        "Header carries an empty crit list: accepted (only a non-empty crit is refused).",
+        encode_header(principal_for(agent.did, _with_header(claims_for(agent.did, iat=T0, ttl=TTL), {"alg": "EdDSA", "crit": [], "typ": "JWT"}, agent))),
+        T0,
+    )
+    add(
         "issuer-mismatch",
         "Proof signed by the agent's key, but its iss names a different did:key.",
         encode_header(principal_for(agent.did, jws_sign_eddsa(agent, dict(claims_for(agent.did, iat=T0, ttl=TTL), iss=other.did)))),
