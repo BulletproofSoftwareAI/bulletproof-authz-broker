@@ -45,7 +45,9 @@ X-AAB-Principal: base64url(JSON principal)        # RFC 4648 §5, no padding
 - A header longer than `max_header_bytes` (48,000) is refused before decoding.
   No vector covers this rule, because the vector would be 48 KB.
 
-These vectors cover the `did` scheme, which is the one agents sign themselves.
+These vectors cover the `did` scheme, which is the one agents sign themselves,
+on the a2a surface. A proof carrying `msg` or `intent` claims is a mail-borne
+intent, refused on every surface but email. That case is out of scope here.
 `spiffe` and `agent-card` identities use the same header and are covered by the
 broker's own tests (`tests/test_identity.py`).
 
@@ -61,12 +63,16 @@ it fails:
 2. The JWS parses into three base64url segments with a JSON header and
    payload (`malformed_proof`). An empty signature segment counts as
    unparseable, so an unsigned `alg: none` token is `malformed_proof`.
-3. `alg` is one the verifier allows and that matches the key
-   (`alg_not_allowed`).
-4. The signature verifies against the key `subject` names (`bad_signature`).
+3. `alg` is one the verifier allows (`alg_not_allowed`), and the header has
+   no `crit` (`crit_unsupported`).
+4. The signature verifies against the key `subject` names, using an `alg`
+   that fits that key (`bad_signature`). An allowed `alg` that does not fit an
+   Ed25519 key, such as `ES256`, fails here as `bad_signature`.
 5. `iss` and `sub` equal `subject` (`issuer_mismatch`), and `aud` is the
    audience (`audience_mismatch`).
-6. `iat` and `exp` are JSON integers (`malformed_claims`).
+6. `iat` and `exp` are JSON integers (`malformed_claims`). The broker's check
+   also lets `true`/`false` through as 1/0, but such a proof always fails a
+   later rule.
 7. `iat > now + clock_skew_s` means `not_yet_valid`. **`now >= exp` means
    `expired`**: `exp` itself is already expired.
 8. `exp - iat > proof_max_age_s` means `lifetime_exceeded`.

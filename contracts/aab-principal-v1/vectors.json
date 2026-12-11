@@ -24,6 +24,7 @@
     "alg_not_allowed",
     "audience_mismatch",
     "bad_signature",
+    "crit_unsupported",
     "expired",
     "instance_mismatch",
     "issuer_mismatch",
@@ -407,6 +408,56 @@
         "valid": false,
         "error": "alg_not_allowed",
         "broker_detail": "proof: JWS algorithm not allowed"
+      }
+    },
+    {
+      "id": "alg-key-mismatch",
+      "description": "Header says ES256 (an allowed alg) but the key is Ed25519; signed by the agent's key.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZVekkxTmlJc0luUjVjQ0k2SWtwWFZDSjkuZXlKaFoyVnVkRjlwYm5OMFlXNWpaU0k2SW01b2FWOTJaV04wYjNKZk1TSXNJbUYxWkNJNkltRmhZaUlzSW1WNGNDSTZNVGMyTlRNd01ERXlNQ3dpYVdGMElqb3hOelkxTXpBd01EQXdMQ0pwYzNNaU9pSmthV1E2YTJWNU9ubzJUV3R1WlUxclduRjNjVkpwVlRWdFNucFRSek5yUkhkNmREbFFPRU0xT1U0MFRrZFVaa0pNWmxOSFJUZGpOeUlzSW5OMVlpSTZJbVJwWkRwclpYazZlalpOYTI1bFRXdGFjWGR4VW1sVk5XMUtlbE5ITTJ0RWQzcDBPVkE0UXpVNVRqUk9SMVJtUWt4bVUwZEZOMk0zSW4wLnZpYnVidFozUFg0N2hwdl80elZNYzBHN2c0NXVuZDN5WGFWZGpQTzNuUGNiZUk5LVNoc01FMFJCRXp4U0EzSmV4YXJiQ0xyamNUZmM0a2tQNU1WTUJRIn19",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.vibubtZ3PX47hpv_4zVMc0G7g45und3yXaVdjPO3nPcbeI9-ShsME0RBEzxSA3JexarbCLrjcTfc4kkP5MVMBQ"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "bad_signature",
+        "broker_detail": "proof: JWS signature did not verify"
+      }
+    },
+    {
+      "id": "crit-header",
+      "description": "EdDSA proof whose header lists a crit extension.",
+      "header": "eyJhZ2VudF9jbGFzcyI6InZlY3Rvci1hZ2VudCIsImFnZW50X3ZlcnNpb24iOiJzaGEyNTY6YjlmMTFjMjc4MDk4MzYxNDA5ZTM2Zjk1NDhhZmQzOGJkNmJmNGMwYzJlZWNkZjgwZDFjYzAzZGYwOTZiYmNhZSIsImFnZW50X2luc3RhbmNlIjoibmhpX3ZlY3Rvcl8xIiwiaWRlbnRpdHkiOnsic2NoZW1lIjoiZGlkIiwic3ViamVjdCI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3IiwicHJvb2YiOiJleUpoYkdjaU9pSkZaRVJUUVNJc0ltTnlhWFFpT2xzaVpYaHdJbDBzSW5SNWNDSTZJa3BYVkNKOS5leUpoWjJWdWRGOXBibk4wWVc1alpTSTZJbTVvYVY5MlpXTjBiM0pmTVNJc0ltRjFaQ0k2SW1GaFlpSXNJbVY0Y0NJNk1UYzJOVE13TURFeU1Dd2lhV0YwSWpveE56WTFNekF3TURBd0xDSnBjM01pT2lKa2FXUTZhMlY1T25vMlRXdHVaVTFyV25GM2NWSnBWVFZ0U25wVFJ6TnJSSGQ2ZERsUU9FTTFPVTQwVGtkVVprSk1abE5IUlRkak55SXNJbk4xWWlJNkltUnBaRHByWlhrNmVqWk5hMjVsVFd0YWNYZHhVbWxWTlcxS2VsTkhNMnRFZDNwME9WQTRRelU1VGpST1IxUm1Ra3htVTBkRk4yTTNJbjAuSFFjSjVrdHpNbWJfckpnT1dzSXhwZWFUQTM4Y0pTQkg2LV9weFl5TGMtZUFrUGlEVm5ubF9mU2xsZUswb1NreFM4MXZvdEhhNkxsRUdfS1RRekNoQmcifX0",
+      "now": 1765300000,
+      "principal": {
+        "agent_class": "vector-agent",
+        "agent_version": "sha256:b9f11c278098361409e36f9548afd38bd6bf4c0c2eecdf80d1cc03df096bbcae",
+        "agent_instance": "nhi_vector_1",
+        "identity": {
+          "scheme": "did",
+          "subject": "did:key:z6MkneMkZqwqRiU5mJzSG3kDwzt9P8C59N4NGTfBLfSGE7c7",
+          "proof": "eyJhbGciOiJFZERTQSIsImNyaXQiOlsiZXhwIl0sInR5cCI6IkpXVCJ9.eyJhZ2VudF9pbnN0YW5jZSI6Im5oaV92ZWN0b3JfMSIsImF1ZCI6ImFhYiIsImV4cCI6MTc2NTMwMDEyMCwiaWF0IjoxNzY1MzAwMDAwLCJpc3MiOiJkaWQ6a2V5Ono2TWtuZU1rWnF3cVJpVTVtSnpTRzNrRHd6dDlQOEM1OU40TkdUZkJMZlNHRTdjNyIsInN1YiI6ImRpZDprZXk6ejZNa25lTWtacXdxUmlVNW1KelNHM2tEd3p0OVA4QzU5TjROR1RmQkxmU0dFN2M3In0.HQcJ5ktzMmb_rJgOWsIxpeaTA38cJSBH6-_pxYyLc-eAkPiDVnnl_fSlleK0oSkxS81votHa6LlEG_KTQzChBg"
+        }
+      },
+      "request": {
+        "target_agent_id": "vector-target"
+      },
+      "request_digest": null,
+      "expect": {
+        "valid": false,
+        "error": "crit_unsupported",
+        "broker_detail": "proof: JWS crit extensions are not supported"
       }
     },
     {

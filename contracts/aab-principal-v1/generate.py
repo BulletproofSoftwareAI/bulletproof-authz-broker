@@ -140,6 +140,7 @@ ERROR_CODES = {
     "proof: malformed compact JWS": "malformed_proof",
     "proof iss/sub must be the agent's did:key": "issuer_mismatch",
     "proof needs integer iat and exp": "malformed_claims",
+    "proof: JWS crit extensions are not supported": "crit_unsupported",
 }
 
 
@@ -164,6 +165,13 @@ def _alg_none(claims: dict, key: Optional[SigningKey] = None) -> str:
     payload = b64u_encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
     sig = b64u_encode(key.private.sign(f"{header}.{payload}".encode("ascii"))) if key else ""
     return f"{header}.{payload}.{sig}"
+
+
+def _with_header(claims: dict, header: dict, key: SigningKey) -> str:
+    """A JWS with a chosen protected header, Ed25519-signed by ``key``."""
+    h = b64u_encode(json.dumps(header, separators=(",", ":"), sort_keys=True).encode())
+    p = b64u_encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
+    return f"{h}.{p}.{b64u_encode(key.private.sign(f'{h}.{p}'.encode('ascii')))}"
 
 
 def _b64u_decode(text: str) -> bytes:
@@ -247,6 +255,18 @@ def build() -> dict:
         T0,
     )
 
+    add(
+        "alg-key-mismatch",
+        "Header says ES256 (an allowed alg) but the key is Ed25519; signed by the agent's key.",
+        encode_header(principal_for(agent.did, _with_header(claims_for(agent.did, iat=T0, ttl=TTL), {"alg": "ES256", "typ": "JWT"}, agent))),
+        T0,
+    )
+    add(
+        "crit-header",
+        "EdDSA proof whose header lists a crit extension.",
+        encode_header(principal_for(agent.did, _with_header(claims_for(agent.did, iat=T0, ttl=TTL), {"alg": "EdDSA", "crit": ["exp"], "typ": "JWT"}, agent))),
+        T0,
+    )
     add(
         "issuer-mismatch",
         "Proof signed by the agent's key, but its iss names a different did:key.",
