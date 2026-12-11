@@ -34,6 +34,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .attribution import attributed_principal
 from .broker import CredentialBroker
 from .canonical import digest, without
 from .crypto import SigningKey
@@ -245,7 +246,9 @@ class ControlPlane:
         if decision_id:
             ref = self.ledger.get(decision_id)
             if ref and ref.get("principal"):
-                body["principal"] = {k: ref["principal"].get(k) for k in ("agent_class", "agent_instance", "agent_version")}
+                # Filed under the same name the referenced decision is (aab.attribution).
+                p = attributed_principal(ref)
+                body["principal"] = {k: p.get(k) for k in ("agent_class", "agent_instance", "agent_version")}
         return self.ledger.append("observation", body)
 
     def record_outage(self, caller: PepCaller, detail: dict) -> dict:

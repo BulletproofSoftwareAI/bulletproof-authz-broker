@@ -28,6 +28,7 @@ from typing import Any, Iterable, Iterator, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
+from .attribution import BINDING_REASON, UNATTRIBUTABLE_SQL, is_unverified_label, strip_label
 from .canonical import canonical_bytes, sha256_tagged, without
 from .crypto import SigningKey, verify
 from .ids import decision_id as new_decision_id
@@ -237,17 +238,28 @@ class Ledger:
         return [json.loads(r[0]) for r in rows]
 
     def replay(self, *, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, limit: int = 1000) -> list[dict]:
-        """Every record for a principal, in order (decisions and control records naming it)."""
+        """Every record for a principal, in order (decisions and control records naming it).
+
+        A decision whose caller's claim did not hold (aab.attribution) is not the
+        named agent's: it is left out of that agent's replay and returned for
+        ``unverified:<name>`` instead, with any observation filed under that label.
+        """
         if agent_instance:
-            rows = self._fetchall(
-                "SELECT body FROM records WHERE agent_instance=? ORDER BY seq LIMIT ?", (agent_instance, limit)
-            )
+            column, name = "agent_instance", agent_instance
         elif agent_class:
-            rows = self._fetchall(
-                "SELECT body FROM records WHERE agent_class=? ORDER BY seq LIMIT ?", (agent_class, limit)
-            )
+            column, name = "agent_class", agent_class
         else:
             raise LedgerError("replay needs agent_instance or agent_class")
+        if is_unverified_label(name):
+            rows = self._fetchall(
+                f"SELECT body FROM records WHERE ({column}=? AND {UNATTRIBUTABLE_SQL}) OR {column}=? ORDER BY seq LIMIT ?",
+                (strip_label(name), BINDING_REASON, name, limit),
+            )
+        else:
+            rows = self._fetchall(
+                f"SELECT body FROM records WHERE {column}=? AND NOT {UNATTRIBUTABLE_SQL} ORDER BY seq LIMIT ?",
+                (name, BINDING_REASON, limit),
+            )
         return [json.loads(r[0]) for r in rows]
 
     def iter_all(self, batch: int = 1000) -> Iterator[dict]:
@@ -290,13 +302,16 @@ class Ledger:
     def decision_counts(self, since: str) -> list[tuple]:
         """Decisions with ``ts >= since`` counted in SQL.
 
-        Rows: ``(hour "YYYY-MM-DDTHH", decision, agent_class, failed_axis, reason, would_be, count)``.
+        Rows: ``(hour "YYYY-MM-DDTHH", decision, agent_class, failed_axis, reason, would_be,
+        attributable, count)``; ``attributable`` is 0 when the caller's claim did not hold
+        (aab.attribution), so the class is only what the caller named.
         """
         return self._fetchall(
             "SELECT substr(ts, 1, 13), decision, agent_class, json_extract(body, '$.failed_axis'),"
-            " json_extract(body, '$.reason'), json_extract(body, '$.would_be'), count(*)"
-            " FROM records WHERE kind = 'decision' AND ts >= ? GROUP BY 1, 2, 3, 4, 5, 6",
-            (since,),
+            " json_extract(body, '$.reason'), json_extract(body, '$.would_be'),"
+            f" CASE WHEN {UNATTRIBUTABLE_SQL} THEN 0 ELSE 1 END, count(*)"
+            " FROM records WHERE kind = 'decision' AND ts >= ? GROUP BY 1, 2, 3, 4, 5, 6, 7",
+            (BINDING_REASON, since),
         )
 
     def pep_counts(self, since: str) -> tuple[list[tuple], list[tuple]]:

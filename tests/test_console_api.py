@@ -363,6 +363,7 @@ def test_stats_sql_counts_match_per_record_counts(tmp_path):
         env["decide"]([r, w, ghost][i % 3], capability=["db.read", "db.write", "docs.read", "x.y"][i % 4], verb="get")
     expect = {"allow": 0, "deny": 0, "escalate": 0, "would_deny": 0}
     deny_by, by_class = {}, {}
+    from aab.attribution import attributed_principal
     from aab.views import deny_key
 
     for rec in env["plane"].ledger.iter_all():
@@ -374,10 +375,12 @@ def test_stats_sql_counts_match_per_record_counts(tmp_path):
         if d == "deny":
             k = deny_key(rec.get("failed_axis"), rec.get("reason"))
             deny_by[k] = deny_by.get(k, 0) + 1
-        cls = by_class.setdefault(rec["principal"]["agent_class"], {"allow": 0, "deny": 0, "escalate": 0})
+        # ghost's did:key is not bound to its class: filed as unverified:ghost (aab.attribution).
+        cls = by_class.setdefault(attributed_principal(rec)["agent_class"], {"allow": 0, "deny": 0, "escalate": 0})
         cls[d] += 1
     body = env["client"].get("/v1/stats?hours=168", headers=H("op")).json()
     assert body["totals"] == expect and body["deny_by"] == deny_by and body["by_class"] == by_class
+    assert "ghost" not in body["by_class"] and body["by_class"]["unverified:ghost"]["deny"] > 0
     assert sum(b["allow"] + b["deny"] + b["escalate"] for b in body["buckets"]) == 35
 
 

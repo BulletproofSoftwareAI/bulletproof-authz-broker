@@ -37,6 +37,7 @@ from typing import Any, Optional
 
 import yaml
 
+from .attribution import attributed_principal
 from .auth import ROLES, mint_token
 from .crypto import SigningKey
 from .policy import PolicyError, dump_policy, load_policy
@@ -283,7 +284,7 @@ def cmd_replay(args: argparse.Namespace) -> None:
 
 
 def _line(rec: dict) -> str:
-    p = rec.get("principal") or {}
+    p = attributed_principal(rec)  # a claim that did not hold prints as unverified:<name>
     a = rec.get("action") or {}
     res = (rec.get("resource") or {}).get("id", "")
     verdict = rec.get("decision") or a.get("verb", "")
