@@ -1,0 +1,15 @@
+# gitleaks configuration, read by the secrets scan in the shared tool-release workflow
+# (BulletproofSoftwareAI/.github). It keeps every default rule and exempts only the files and
+# rules below. Each exemption is test material that is public by design, not a credential.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "aab-principal-v1 test vectors: TEST ONLY seeds published with the vectors, the did:key identities derived from them and the proofs they sign"
+targetRules = ["jwt", "generic-api-key"]
+paths = ['''^contracts/aab-principal-v1/vectors\.json$''']
+
+[[allowlists]]
+description = "example policy: public did:key agent identities, not keys"
+targetRules = ["generic-api-key"]
+paths = ['''^examples/policy\.yaml$''']
