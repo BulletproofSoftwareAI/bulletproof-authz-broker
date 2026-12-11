@@ -63,7 +63,7 @@ Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `
 | Re-run `sh install.sh` | Safe: keeps the node, its tokens and its ledger; upgrades the image in place |
 | `sh install.sh --uninstall` | Removes the container and network; keeps the data volume, so a re-install brings the same node back |
 | `sh install.sh --uninstall --purge` | Also deletes the data volume (node key, tokens, ledger), the image and the install files |
-| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`. All are written to `$AAB_HOME/.env` for plain `docker compose` use there. A re-run reads back the port, address and project, but picks the image afresh so that it upgrades |
+| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`. All are written to `$AAB_HOME/.env` for plain `docker compose` use there. A re-run reads back the port, address and project, but picks the image afresh so that it upgrades. The project is fixed once installed: a run naming another `AAB_PROJECT` for the same `AAB_HOME` is refused, and so is an uninstall when `.env` does not record the project |
 
 What it runs is [`compose.yaml`](compose.yaml): one non-root container with a read-only root
 filesystem, no capabilities, published on loopback only, and one named volume

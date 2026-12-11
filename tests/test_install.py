@@ -138,6 +138,34 @@ def test_a_different_aab_project_cannot_touch_an_existing_install(tmp_path, args
     assert (home / "compose.yaml").read_text() == compose and (home / ".env").read_text() == dotenv
 
 
+@pytest.mark.parametrize("args", [["--uninstall", "--purge"], ["--uninstall"]])
+@pytest.mark.parametrize("dotenv", [None, "AAB_PORT=8440\n"])
+@pytest.mark.parametrize("project", [None, "install-b"])
+def test_uninstall_refuses_when_the_install_does_not_record_its_project(tmp_path, args, dotenv, project):
+    """Regression: with no saved project, neither AAB_PROJECT nor the default may be purged."""
+    home = tmp_path / "install-a"
+    home.mkdir()
+    (home / "compose.yaml").write_text(COMPOSE.read_text())
+    if dotenv is not None:
+        (home / ".env").write_text(dotenv)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "docker-calls.log"
+    fake = bindir / "docker"
+    fake.write_text(f'#!/bin/sh\necho "$*" >> "{calls}"\nexit 0\n')
+    fake.chmod(0o755)
+    for tool in ("sed", "tail", "dirname", "head", "grep"):
+        (bindir / tool).symlink_to(shutil.which(tool))
+    env = {"PATH": str(bindir), "HOME": str(tmp_path), "AAB_HOME": str(home)}
+    if project:
+        env["AAB_PROJECT"] = project
+    result = subprocess.run([shutil.which("sh"), str(INSTALL), *args], capture_output=True, text=True, env=env, cwd=tmp_path)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "does not record which compose project this install is" in result.stderr
+    assert not calls.exists(), calls.read_text()
+    assert (home / "compose.yaml").exists()
+
+
 def test_the_saved_aab_project_passes_the_guard(tmp_path):
     """The same project as the one saved (explicit or from .env) goes on to docker."""
     home = tmp_path / "install-a"

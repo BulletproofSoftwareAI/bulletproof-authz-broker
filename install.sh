@@ -119,6 +119,11 @@ PROJECT=${PROJECT:-authz-broker}
 if [ -n "$SAVED_PROJECT" ] && [ "$PROJECT" != "$SAVED_PROJECT" ]; then
   die "$HOME_DIR is the install of compose project '$SAVED_PROJECT' (data volume ${SAVED_PROJECT}_aab-data), but AAB_PROJECT=$PROJECT names a different one; nothing was changed. Unset AAB_PROJECT to act on '$SAVED_PROJECT', or set AAB_HOME to the directory of the '$PROJECT' install."
 fi
+# Removing needs that record: without it, neither AAB_PROJECT nor the default name can be
+# trusted to be this install's project rather than another one's.
+if [ "$UNINSTALL" = 1 ] && [ -f "$HOME_DIR/compose.yaml" ] && [ -z "$SAVED_PROJECT" ]; then
+  die "$HOME_DIR/.env does not record which compose project this install is (COMPOSE_PROJECT_NAME), so nothing was removed: '$PROJECT' could be another install's. Find this install's project with 'docker volume ls --filter name=_aab-data', add COMPOSE_PROJECT_NAME=<project> to $HOME_DIR/.env, and run again."
+fi
 
 case $PORT in
   '' | *[!0-9]*) die "AAB_PORT must be a port number, not '$PORT'" ;;

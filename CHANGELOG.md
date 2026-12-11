@@ -18,6 +18,7 @@ A minor version because the install needs an image with the new entrypoint: `ins
   - An install directory is bound to the compose project recorded in its `.env`. A run whose
     `AAB_PROJECT` names another project is refused before Docker is called, so a stray
     variable can't uninstall or purge another install's data, or re-point the directory.
+    Uninstall is also refused when `.env` does not record the project at all.
   - Re-running keeps the node.
   - `--uninstall` keeps the data volume; `--uninstall --purge` deletes it, the image and the
     install files.
