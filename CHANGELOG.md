@@ -4,6 +4,32 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## Unreleased — one-command standalone install
+
+### Added
+
+- `install.sh` (POSIX sh): checks prerequisites, pulls the release image (or builds it from a
+  checkout; `--build` always builds), starts the broker, waits for `/health` and prints the URL,
+  node id and next step. Re-running keeps the node; `--uninstall` keeps the data volume and
+  `--uninstall --purge` deletes it, the image and the install files. `--tokens-out FILE` writes
+  the first-run tokens to a 0600 file instead of the terminal.
+- `compose.yaml`: one hardened service (read-only root, no capabilities, no-new-privileges),
+  published on 127.0.0.1 by default, with a named volume for the node key, policy, tokens and
+  ledger.
+- Image entrypoint `aab-entrypoint` (`docker/entrypoint.sh`): on the first `serve` with the
+  default layout it creates the node inside the container, so no credential is passed on a
+  command line; the tokens wait in a 0600 file on the volume until taken. It refuses to create a
+  node over an existing ledger or a partial node, and leaves operator-mounted files alone.
+- CI job `install-standalone`: `scripts/install_smoke.sh` on a clean runner with no other
+  Bulletproof tool (install, `/v1/decide`, re-run, uninstall, reinstall, purge).
+
+### Changed
+
+- The image's default `AAB_SIGNING_KEY`, `AAB_POLICY` and `AAB_TOKENS_FILE` now point at
+  `/var/lib/aab/node/`; setting them yourself works as before. `AAB_LEDGER_PATH` is unchanged.
+  The entrypoint passes every argument to `python -m aab`, so existing `command:` overrides keep
+  working.
+
 ## 0.2.2 — 2026-12-10 — federation causal order
 
 A fix to cross-node evidence reconstruction.

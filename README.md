@@ -39,7 +39,39 @@ All four phases are implemented in this repository:
 | 2 | Email adapter: sender authentication, signed typed intents with store-and-forward anti-replay, legacy triage, governed outbound | `src/aab/mail.py`, `src/aab/pep/email.py` |
 | 3 | Federation: published cards, portable decisions, local enforcement under peer ceilings, discovery with quarantine, reputation, cross-node evidence | `src/aab/federation.py`, `src/aab/peers.py` |
 
-## Quick start
+## Install
+
+One command, with Docker (and its compose plugin) and curl. No other Bulletproof tool is needed:
+
+```bash
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker.git
+cd bulletproof-authz-broker
+sh install.sh
+```
+
+It pulls the release image (or, from a checkout, builds it when no release image is
+available; `--build` always builds), starts the broker on `http://127.0.0.1:8440` and waits
+until `/health` answers. On the first start the container creates the node itself: its
+Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `operator` and
+`approver` tokens. The tokens are shown once (or written to a 0600 file with
+`--tokens-out FILE`); only their hashes are kept. No credential is passed on a command line.
+
+| | |
+| --- | --- |
+| Re-run `sh install.sh` | Safe: keeps the node, its tokens and its ledger; upgrades the image in place |
+| `sh install.sh --uninstall` | Removes the container and network; keeps the data volume, so a re-install brings the same node back |
+| `sh install.sh --uninstall --purge` | Also deletes the data volume (node key, tokens, ledger), the image and the install files |
+| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`; remembered in `$AAB_HOME/.env` |
+
+What it runs is [`compose.yaml`](compose.yaml): one non-root container with a read-only root
+filesystem, no capabilities, published on loopback only, and one named volume
+(`authz-broker_aab-data`) holding the node key, policy, tokens and ledger. Then enroll your
+first agent class, as `install.sh` prints at the end, and see
+[`docs/OPERATIONS.md`](docs/OPERATIONS.md). CI's `install-standalone` job runs
+[`scripts/install_smoke.sh`](scripts/install_smoke.sh) on a clean runner with no other tool:
+install, a `/v1/decide` call, re-run, uninstall, reinstall and purge.
+
+## Quick start (from source, without Docker)
 
 ```bash
 python3.12 -m venv .venv
