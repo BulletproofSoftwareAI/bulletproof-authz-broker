@@ -12,7 +12,9 @@ Contract extensions beyond A.1, all optional and backwards compatible:
 * ``context.currency`` — required whenever ``context.amount`` is set;
 * ``context.approval_id`` — redeems a human approval of an earlier escalation;
 * ``context.derived_from`` / ``context.tainted`` — provenance of an action the
-  agent derived from untrusted content (web pages, mail) — Phases 1–2.
+  agent derived from untrusted content (web pages, mail) — Phases 1–2;
+* ``context.consequence`` — the action's consequence class, for the AgentXDR
+  hold check (:mod:`aab.detection`). Unset means unlabeled, never read-only.
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ class Context(_Strict):
     approval_id: Optional[str] = Field(None, max_length=100)
     derived_from: list[str] = Field(default_factory=list, max_length=64)
     tainted: bool = False
+    consequence: Optional[Literal["read_only", "reversible", "irreversible", "financial"]] = None
 
     @field_validator("amount")
     @classmethod
@@ -131,9 +134,18 @@ def request_fingerprint(req: DecideRequest) -> dict:
         "amount": str(ctx.amount) if ctx.amount is not None else None,
         "currency": ctx.currency,
         "surface": req.surface,
+        # Only when set, so approvals of requests that never carried it keep their digest.
+        **({"consequence": ctx.consequence} if ctx.consequence is not None else {}),
     }
 
 
 def request_digest_body(req: DecideRequest) -> dict:
-    """The whole request as canonical-encodable JSON (decimals as strings)."""
-    return req.model_dump(mode="json")
+    """The whole request as canonical-encodable JSON (decimals as strings).
+
+    An unset ``context.consequence`` is left out, so a request that does not use
+    it has the same digest (and request-bound proofs) as before the field existed.
+    """
+    body = req.model_dump(mode="json")
+    if body["context"].get("consequence") is None:
+        body["context"].pop("consequence", None)
+    return body

@@ -1,0 +1,126 @@
+"""Inline hold check against AgentXDR (DEC-07; AgentXDR PRD response ADR).
+
+AgentXDR is the brain and the broker is the hand: for each decision the broker
+asks AgentXDR, before it answers, whether this call must wait for a verdict.
+AgentXDR (main after its PR 2, unreleased; enforce mode) answers ``hold`` for an unlabeled tool call,
+an irreversible or financial step, or an exfiltration detection. A held call
+that policy would allow becomes ``escalate``: it waits for the human verdict
+on the broker's existing escalation surface (``/v1/escalations``), and the
+agent re-submits with ``context.approval_id`` once a human approves.
+
+Off unless ``AAB_AGENTXDR_URL`` is set. When it is set and AgentXDR cannot
+answer (unreachable, slow past the timeout, an error status, or an answer
+without a disposition, as from a release before holds existed), the fail
+stance follows the consequence class, as the ADR sets it: an unlabeled,
+irreversible or financial call is held (fail-closed; an unanswerable "may this
+proceed?" is never a yes for those), and a call labeled ``read_only`` or
+``reversible`` proceeds (fail-open, out-of-band). Either way the outage is
+recorded on the decision as ``agentxdr_unavailable`` with the error class.
+
+What is sent: the event-router wire shape AgentXDR's ``POST /v1/ingest/router``
+takes, with metadata only (agent instance, verb, decision id, origin from
+``context.tainted``, consequence class, resource classification). No proof, no
+resource id, no reach, no amount value.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Optional
+
+import httpx
+
+from .ledger import now_iso
+from .logsafe import get_logger
+from .models import DecideRequest
+
+logger = get_logger(__name__)
+
+# AgentXDR's Sensitivity enum; any other classification is not sent.
+SENSITIVITIES = frozenset({"public", "internal", "sensitive", "secret"})
+UNAVAILABLE = "agentxdr_unavailable"
+# Labeled classes that proceed when AgentXDR cannot answer (fail-open).
+FAIL_OPEN = frozenset({"read_only", "reversible"})
+
+
+@dataclass
+class HoldVerdict:
+    hold: bool
+    reasons: list[str] = field(default_factory=list)  # AgentXDR's fixed reason codes, or UNAVAILABLE
+    error: Optional[str] = None                      # error class only, never a body
+
+    @property
+    def detail(self) -> str:
+        return "agentxdr: " + ", ".join(self.reasons or ["hold"]) + (f" ({self.error})" if self.error else "")
+
+
+def consequence_of(req: DecideRequest) -> Optional[str]:
+    """The consequence class sent to AgentXDR: an amount always makes it financial."""
+    if req.context.amount is not None:
+        return "financial"
+    return req.context.consequence
+
+
+def hold_event(req: DecideRequest, decision_id: str) -> dict:
+    instance = req.principal.agent_instance
+    payload: dict = {
+        "kind": "tool_call",
+        "span_id": decision_id,
+        "tool": req.action.verb,
+        "agent_id": instance,
+        "token_id": decision_id,
+        "scope": req.action.verb,
+        "origin": "tool_content" if req.context.tainted else "unknown",
+    }
+    consequence = consequence_of(req)
+    if consequence is not None:
+        payload["consequence"] = consequence
+    if req.resource.classification in SENSITIVITIES:
+        payload["data_sensitivity"] = req.resource.classification
+    if req.delegation_chain:
+        payload["parent_span_id"] = req.delegation_chain[-1].decision_id
+    return {"category": "agent", "type": "tool_call", "source": "authz-broker", "timestamp": now_iso(),
+            "correlation_id": f"aab:{instance}", "payload": payload}
+
+
+class HoldAdvisor:
+    """Synchronous client for AgentXDR's inline ingest; one call per decision."""
+
+    def __init__(self, url: str, token: Optional[str] = None, timeout_s: float = 2.0,
+                 client: Optional[httpx.Client] = None):
+        self.url = url.rstrip("/") + "/v1/ingest/router"
+        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self._client = client or httpx.Client(timeout=timeout_s)
+        self.counters = {"consulted": 0, "held": 0, "unavailable": 0}
+
+    def consult(self, req: DecideRequest, decision_id: str) -> HoldVerdict:
+        self.counters["consulted"] += 1
+        try:
+            r = self._client.post(self.url, json=hold_event(req, decision_id), headers=self._headers)
+            r.raise_for_status()
+            disposition = r.json().get("disposition")
+            if not isinstance(disposition, dict) or disposition.get("action") not in ("hold", "allow"):
+                raise ValueError("no disposition in AgentXDR answer")
+        except (httpx.HTTPError, ValueError, AttributeError) as exc:
+            # ValueError covers a non-JSON body; AttributeError a JSON body that is not an object.
+            self.counters["unavailable"] += 1
+            fail_open = consequence_of(req) in FAIL_OPEN
+            logger.warning("AgentXDR hold check unavailable (%s): %s", "fail-open" if fail_open else "fail-closed",
+                           type(exc).__name__)
+            if not fail_open:
+                self.counters["held"] += 1
+            return HoldVerdict(not fail_open, [UNAVAILABLE], type(exc).__name__)
+        reasons = [str(x)[:64] for x in disposition.get("reasons") or [] if isinstance(x, str)][:8]
+        if disposition["action"] == "hold":
+            self.counters["held"] += 1
+            return HoldVerdict(True, reasons)
+        return HoldVerdict(False, reasons)
+
+
+def advisor_from_env() -> Optional[HoldAdvisor]:
+    url = os.environ.get("AAB_AGENTXDR_URL")
+    if not url:
+        return None
+    return HoldAdvisor(url, os.environ.get("AAB_AGENTXDR_TOKEN") or None,
+                       float(os.environ.get("AAB_AGENTXDR_TIMEOUT_S", "2.0")))

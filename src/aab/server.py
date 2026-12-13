@@ -33,6 +33,7 @@ from . import views
 from .auth import ROLES, TokenStore
 from .broker import BrokerError, CredentialBroker, backend_from_env
 from .crypto import SigningKey
+from .detection import advisor_from_env
 from .engine import ControlPlane, PepCaller
 from .ids import reference_id
 from .ledger import Ledger, now_iso
@@ -507,7 +508,7 @@ def app_from_env() -> FastAPI:
     if siem is not None:
         ledger.add_listener(siem)
     broker = CredentialBroker(backend_from_env())
-    plane = ControlPlane(Path(os.environ["AAB_POLICY"]), ledger, key, broker)
+    plane = ControlPlane(Path(os.environ["AAB_POLICY"]), ledger, key, broker, hold_advisor=advisor_from_env())
     tokens = TokenStore.load(os.environ["AAB_TOKENS_FILE"])
     from .federation import federation_router  # Phase 3 endpoints
 

@@ -65,8 +65,42 @@ PDP:
 | `AAB_VAULT_ALLOW_HTTP=1` | Development only: allow http Vault |
 | `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
+| `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/ingest/router` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
 | `AAB_ADMIN_WRITES=1` | Let operators enroll agents and apply proposed grants over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
+
+### AgentXDR hold check
+
+With `AAB_AGENTXDR_URL` set, the broker asks AgentXDR, inline and before it
+answers, whether each call must wait for a verdict (DEC-07). AgentXDR in
+`enforce` mode answers `hold` for an unlabeled tool call, an `irreversible` or
+`financial` call, or an exfiltration detection; in `shadow` it never holds. A
+held call that policy would allow becomes `escalate` with reason
+`held for a verdict` and `failed_axis: detection`: it waits on the existing
+escalation surface (`/v1/escalations`), and the agent re-submits with
+`context.approval_id` once a human approves. A policy deny stays a deny, a
+policy escalation keeps its own reason, a hard denial (identity, binding,
+frozen, chain) is decided without asking AgentXDR, and in observe mode a hold
+shows as `would_be: escalate`.
+
+Label calls with `context.consequence` (`read_only`, `reversible`,
+`irreversible`, `financial`). Unset means unlabeled, never read-only; an
+amount always makes a call `financial`. The label is part of what a human
+approval is bound to.
+
+If AgentXDR cannot answer (down, timeout, error status, or a release that
+returns no `disposition`), unlabeled, irreversible and financial calls are
+held (fail-closed) and calls labeled `read_only` or `reversible` proceed
+(fail-open). The decision record's `hold` field shows each answer
+(`{hold, reasons, error}`); an outage is `reasons: ["agentxdr_unavailable"]`.
+
+What is sent is metadata only: agent instance, verb, decision id, origin
+(from `context.tainted`), consequence class and resource classification. No
+proof, resource id, reach or amount. The broker sends no sink trust, so
+AgentXDR's exfiltration rule (sensitive data to an untrusted sink) does not
+fire from this check yet. Each check adds one AgentXDR round trip to the
+decision. In Compose, `127.0.0.1` is the broker's own container: point the URL
+at an address the container can reach.
 
 PEP library (`PepClient.from_env`): `AAB_URL`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`,
 `AAB_TIMEOUT_S` (default 0.5), `AAB_OUTAGE_JOURNAL` (file for outage records).
