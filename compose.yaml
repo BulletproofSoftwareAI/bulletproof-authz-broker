@@ -13,7 +13,7 @@
 name: authz-broker
 services:
   authz-broker:
-    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.0}
+    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.1}
     restart: unless-stopped
     ports:
       - "${AAB_BIND:-127.0.0.1}:${AAB_PORT:-8440}:8440"
