@@ -311,7 +311,7 @@ class ControlPlane:
         # without it). Fails closed inside the advisor.
         hold: Optional[HoldVerdict] = None
         if outcome is None and self.hold_advisor is not None:
-            hold = self.hold_advisor.consult(req, did)
+            hold = self.hold_advisor.consult(req, did, policy.detection)
 
         with self._lock:
             if outcome is None:
@@ -390,7 +390,7 @@ class ControlPlane:
                 "pep": caller.name,
             }
             if hold is not None:  # only with the AgentXDR hold check configured
-                record_body["hold"] = {"hold": hold.hold, "reasons": hold.reasons, "error": hold.error}
+                record_body["hold"] = hold.record()
             self.ledger.append("decision", record_body, spend=spend_rows)
             for subject, currency, day, month, amount in spend_rows:
                 for pk in (f"day:{day}", f"month:{month}", "total"):
