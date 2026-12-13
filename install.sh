@@ -18,11 +18,20 @@
 #   AAB_PROJECT  compose project name                    (default: authz-broker; fixed once
 #                installed: a different value for the same AAB_HOME is refused)
 #   AAB_IMAGE    image to run, or to build with --build  (default: the release image
-#                of this version; from a checkout, built locally if it cannot be pulled)
+#                of this version; from a checkout, built locally if it cannot be pulled).
+#                An image named here is run as given: its signature is not checked.
+#   AAB_SKIP_VERIFY=1  run the pulled release image without checking its signature
+#                (not recommended; the run says so)
+#
+# The release image is pulled, then its digest is checked with cosign against the
+# signature this repository's release workflow made, and the broker runs that exact
+# digest. A signature that does not verify stops the install. Without cosign the install
+# stops too, naming the three ways on: install cosign, --build, or AAB_SKIP_VERIFY=1.
 #
 # The node's key, starter policy and tokens are created inside the container on its
 # first start; no credential is ever passed on a command line. Re-running keeps the
-# node, its tokens and its ledger. Needs Docker with the compose plugin, and curl.
+# node, its tokens and its ledger. Needs Docker with the compose plugin, curl, and cosign
+# (https://docs.sigstore.dev/cosign/system_config/installation/) unless --build is used.
 set -eu
 
 VERSION=0.3.0
@@ -30,6 +39,13 @@ REGISTRY_IMAGE=ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:$VERSION
 LOCAL_IMAGE=bulletproof-authz-broker:$VERSION-local
 SERVICE=authz-broker
 HEALTH_TIMEOUT_S=90
+# Who signs the release image: the organisation's shared release workflow
+# (BulletproofSoftwareAI/.github, tool-release.yml), run for THIS repository. That workflow
+# signs every Bulletproof tool with the same identity, so the repository check is what
+# stops another tool's signed image from passing as this one.
+SIGNER_IDENTITY_REGEXP='^https://github\.com/BulletproofSoftwareAI/\.github/\.github/workflows/tool-release\.yml@'
+SIGNER_ISSUER=https://token.actions.githubusercontent.com
+SIGNER_REPOSITORY=BulletproofSoftwareAI/bulletproof-authz-broker
 
 die() {
   printf 'install.sh: %s\n' "$*" >&2
@@ -48,7 +64,10 @@ Usage: sh install.sh [--build] [--tokens-out FILE]
   --purge            with --uninstall: also delete the data volume, image and files
 
 Environment: AAB_HOME (~/authz-broker), AAB_PORT (8440), AAB_BIND (127.0.0.1),
-             AAB_PROJECT (authz-broker), AAB_IMAGE (the release image).
+             AAB_PROJECT (authz-broker), AAB_IMAGE (the release image),
+             AAB_SKIP_VERIFY=1 (do not check the release image's signature).
+
+The release image's signature is checked with cosign before it runs.
 USAGE
 }
 
@@ -204,11 +223,43 @@ build_image() {
   docker build --tag "$1" "$SRC_DIR" || die "the image build failed"
 }
 
+# verify_release_image: the release image as pulled is the one this repository's release
+# workflow signed. Sets IMAGE to <release image>@<digest>, so compose runs exactly what
+# was verified, or stops the install.
+verify_release_image() {
+  if [ "${AAB_SKIP_VERIFY:-}" = 1 ]; then
+    say "AAB_SKIP_VERIFY=1: NOT checking the signature of $IMAGE."
+    return 0
+  fi
+  if ! command -v cosign >/dev/null 2>&1; then
+    die "cosign is not installed, so the signature of $IMAGE cannot be checked; nothing was started. Install cosign (https://docs.sigstore.dev/cosign/system_config/installation/) and run this again, or build from a checkout with --build, or set AAB_SKIP_VERIFY=1 to run it unchecked"
+  fi
+  digests=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$IMAGE" 2>/dev/null |
+    sed -n "s|^${REGISTRY_IMAGE%:*}@\(sha256:[0-9a-f]\{64\}\)\$|\1|p" | sort -u)
+  case $digests in
+    sha256:*) ;;
+    *) die "could not read the registry digest of $IMAGE, so its signature cannot be checked; nothing was started" ;;
+  esac
+  [ "$(printf '%s\n' "$digests" | wc -l | tr -d ' ')" = 1 ] ||
+    die "$IMAGE has more than one registry digest here; remove the stale copy (docker image rm $IMAGE) and run this again"
+  pinned=${REGISTRY_IMAGE%:*}@$digests
+  say "Checking the signature of $pinned ..."
+  if ! verify_err=$(cosign verify "$pinned" \
+    --certificate-identity-regexp "$SIGNER_IDENTITY_REGEXP" \
+    --certificate-oidc-issuer "$SIGNER_ISSUER" \
+    --certificate-github-workflow-repository "$SIGNER_REPOSITORY" 2>&1 >/dev/null); then
+    die "the signature of $pinned does not verify as a $SIGNER_REPOSITORY release ($(printf '%s\n' "$verify_err" | tail -n 1)); nothing was started"
+  fi
+  say "Signature OK: built and signed by the $SIGNER_REPOSITORY release workflow."
+  IMAGE=$REGISTRY_IMAGE@$digests
+}
+
 if [ "$BUILD" = 1 ]; then
   IMAGE=${AAB_IMAGE:-$LOCAL_IMAGE}
   build_image "$IMAGE"
 else
   IMAGE=${AAB_IMAGE:-$REGISTRY_IMAGE}
+  [ -z "${AAB_IMAGE:-}" ] || say "AAB_IMAGE is set: running $IMAGE as given, without a signature check."
   say "Pulling $IMAGE ..."
   if ! pull_err=$(docker pull --quiet "$IMAGE" 2>&1 >/dev/null); then
     reason=$(printf '%s\n' "$pull_err" | tail -n 1)
@@ -221,6 +272,9 @@ else
     else
       die "could not pull $IMAGE: $reason"
     fi
+  fi
+  if [ "$IMAGE" = "$REGISTRY_IMAGE" ] && [ -z "${AAB_IMAGE:-}" ]; then
+    verify_release_image
   fi
 fi
 

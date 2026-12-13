@@ -213,3 +213,137 @@ def test_install_reports_a_missing_docker(tmp_path):
     env = {"PATH": str(bindir), "HOME": str(tmp_path)}
     result = subprocess.run([shutil.which("sh"), str(INSTALL)], capture_output=True, text=True, env=env, cwd=tmp_path)
     assert result.returncode == 1 and "docker is not installed" in result.stderr
+
+
+# --- the release image's signature is checked before it runs ---------------------------
+
+RELEASE_REPO = "ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker"
+DIGEST = "sha256:" + "ab" * 32
+OTHER_DIGEST = "sha256:" + "cd" * 32
+
+
+def _world(tmp_path, *, cosign="ok", repo_digests=(f"{RELEASE_REPO}@{DIGEST}",), pull_ok=True):
+    """A PATH with recording fakes for docker, cosign and curl; returns (env, calls, home).
+
+    The fake docker answers what install.sh asks: the daemon is up, nothing runs yet, a pull
+    succeeds (or not), `image inspect` lists ``repo_digests``, and the first-run-tokens exec
+    exits 3 (an existing node), so the run ends without printing tokens. The fake curl says
+    the port is free and /health answers. ``cosign`` is "ok", "fail" or None (not installed).
+    """
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "calls.log"
+    digests = "".join(d + "\\n" for d in repo_digests)
+    (bindir / "docker").write_text(f"""#!/bin/sh
+echo "docker $*" >> "{calls}"
+case "$*" in
+  "compose version"|info*) exit 0 ;;
+  ps*) exit 0 ;;
+  pull*) {"exit 0" if pull_ok else 'echo "manifest unknown" >&2; exit 1'} ;;
+  "image inspect --format"*) printf '{digests}' ; exit 0 ;;
+  "image inspect"*) exit 1 ;;
+  *" exec -T authz-broker aab-entrypoint first-run-tokens") exit 3 ;;
+  *) exit 0 ;;
+esac
+""")
+    (bindir / "curl").write_text("""#!/bin/sh
+case "$*" in
+  */health*) printf '{"service":"aab","node_id":"n1","version":"0.3.0"}'; exit 0 ;;
+  *) exit 7 ;;
+esac
+""")
+    if cosign is not None:
+        (bindir / "cosign").write_text(f"""#!/bin/sh
+echo "cosign $*" >> "{calls}"
+{"exit 0" if cosign == "ok" else 'echo "Error: no matching signatures: certificate identity mismatch" >&2; exit 1'}
+""")
+    for fake in bindir.iterdir():
+        fake.chmod(0o755)
+    for tool in ("sed", "tail", "dirname", "head", "grep", "sort", "wc", "tr", "mkdir", "cat", "mv", "sleep"):
+        if shutil.which(tool):
+            (bindir / tool).symlink_to(shutil.which(tool))
+    home = tmp_path / "authz-broker"
+    env = {"PATH": str(bindir), "HOME": str(tmp_path), "AAB_HOME": str(home)}
+    return env, calls, home
+
+
+def _run(env, tmp_path, *args):
+    return subprocess.run([shutil.which("sh"), str(INSTALL), *args], capture_output=True, text=True, env=env, cwd=tmp_path)
+
+
+def _calls(calls):
+    return calls.read_text().splitlines() if calls.exists() else []
+
+
+def test_a_verified_release_image_runs_by_its_digest(tmp_path):
+    env, calls, home = _world(tmp_path)
+    result = _run(env, tmp_path)
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = _calls(calls)
+    verify = [c for c in log if c.startswith("cosign verify")]
+    assert verify == [
+        f"cosign verify {RELEASE_REPO}@{DIGEST} "
+        r"--certificate-identity-regexp ^https://github\.com/BulletproofSoftwareAI/\.github/\.github/workflows/tool-release\.yml@ "
+        "--certificate-oidc-issuer https://token.actions.githubusercontent.com "
+        "--certificate-github-workflow-repository BulletproofSoftwareAI/bulletproof-authz-broker"
+    ]
+    # Verified after the pull and before anything starts; compose then runs that exact digest.
+    pull = next(i for i, c in enumerate(log) if c.startswith("docker pull"))
+    check = next(i for i, c in enumerate(log) if c.startswith("cosign verify"))
+    up = next(i for i, c in enumerate(log) if " up -d" in c)
+    assert pull < check < up
+    assert f"AAB_IMAGE={RELEASE_REPO}:{__version__}@{DIGEST}" in (home / ".env").read_text().splitlines()
+    assert "Signature OK" in result.stdout
+
+
+def test_a_signature_that_does_not_verify_stops_the_install(tmp_path):
+    env, calls, home = _world(tmp_path, cosign="fail")
+    result = _run(env, tmp_path)
+    assert result.returncode == 1
+    assert "does not verify as a BulletproofSoftwareAI/bulletproof-authz-broker release" in result.stderr
+    assert "no matching signatures" in result.stderr and "nothing was started" in result.stderr
+    assert not any(" up -d" in c for c in _calls(calls)) and not home.exists()
+
+
+def test_without_cosign_the_install_stops_and_names_the_ways_on(tmp_path):
+    env, calls, home = _world(tmp_path, cosign=None)
+    result = _run(env, tmp_path)
+    assert result.returncode == 1
+    for way in ("cosign is not installed", "--build", "AAB_SKIP_VERIFY=1", "nothing was started"):
+        assert way in result.stderr
+    assert not any(" up -d" in c for c in _calls(calls)) and not home.exists()
+
+
+@pytest.mark.parametrize("repo_digests", [(), ("example.com/other@" + DIGEST,),
+                                          (f"{RELEASE_REPO}@{DIGEST}", f"{RELEASE_REPO}@{OTHER_DIGEST}")])
+def test_an_image_whose_digest_cannot_be_pinned_stops_the_install(tmp_path, repo_digests):
+    env, calls, home = _world(tmp_path, repo_digests=repo_digests)
+    result = _run(env, tmp_path)
+    assert result.returncode == 1
+    assert "nothing was started" in result.stderr or "more than one registry digest" in result.stderr
+    assert not any(c.startswith("cosign") for c in _calls(calls)) and not home.exists()
+
+
+def test_skip_verify_runs_the_tag_unchecked_and_says_so(tmp_path):
+    env, calls, home = _world(tmp_path, cosign=None)
+    result = _run({**env, "AAB_SKIP_VERIFY": "1"}, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "NOT checking the signature" in result.stdout
+    assert f"AAB_IMAGE={RELEASE_REPO}:{__version__}" in (home / ".env").read_text().splitlines()
+
+
+def test_an_image_named_by_aab_image_is_run_as_given(tmp_path):
+    env, calls, home = _world(tmp_path)
+    result = _run({**env, "AAB_IMAGE": "example.com/my-broker:dev"}, tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert "without a signature check" in result.stdout
+    assert not any(c.startswith("cosign") for c in _calls(calls))
+    assert "AAB_IMAGE=example.com/my-broker:dev" in (home / ".env").read_text().splitlines()
+
+
+def test_a_build_from_the_checkout_needs_no_signature(tmp_path):
+    env, calls, home = _world(tmp_path, cosign=None)
+    result = _run(env, tmp_path, "--build")
+    assert result.returncode == 0, result.stderr
+    assert any(c.startswith("docker build") for c in _calls(calls))
+    assert not any(c.startswith("cosign") or c.startswith("docker pull") for c in _calls(calls))

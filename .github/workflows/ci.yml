@@ -45,6 +45,12 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Shell scripts lint clean as POSIX sh
         run: shellcheck -s sh install.sh docker/entrypoint.sh scripts/install_smoke.sh
+      # The smoke test's re-run pulls the published release image, and install.sh runs it
+      # only after cosign verifies its signature. Same installer pin and cosign release as the
+      # organisation's tool-release workflow, which signed it.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.5
       - name: Install, decide, re-run, uninstall, reinstall, purge
         env:
           AAB_SMOKE_EXPECT_CLEAN: "1"
