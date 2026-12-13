@@ -99,8 +99,10 @@ What is sent is metadata only: agent instance, verb, decision id, origin
 proof, resource id, reach or amount. The broker sends no sink trust, so
 AgentXDR's exfiltration rule (sensitive data to an untrusted sink) does not
 fire from this check yet. Each check adds one AgentXDR round trip to the
-decision. In Compose, `127.0.0.1` is the broker's own container: point the URL
-at an address the container can reach.
+decision: PEPs time out after `AAB_TIMEOUT_S` (default 0.5 s), so keep
+AgentXDR's answer well under that or raise it on the PEPs. In Compose,
+`127.0.0.1` is the broker's own container: point the URL at an address the
+container can reach.
 
 PEP library (`PepClient.from_env`): `AAB_URL`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`,
 `AAB_TIMEOUT_S` (default 0.5), `AAB_OUTAGE_JOURNAL` (file for outage records).
