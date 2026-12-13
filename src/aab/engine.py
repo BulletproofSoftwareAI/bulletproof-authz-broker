@@ -4,7 +4,8 @@
     2. Authorize on capability, classification ceiling, reach, time (+ spend),
        for the agent's own grant AND every ancestor's: delegation intersection.
     3. Broker the credential on allow (an obligation; never the secret).
-    4. Decide allow / deny / escalate.
+    4. Decide allow / deny / escalate. With the AgentXDR hold check configured
+       (:mod:`aab.detection`), a call AgentXDR holds escalates for a verdict.
     5. Record a signed, hash-chained ledger record, and sign the response.
 
 Hard vs soft outcomes
@@ -38,6 +39,7 @@ from .attribution import CARD_CLASS_DETAIL, NOT_BOUND_DETAIL, NOT_ENROLLED_DETAI
 from .broker import CredentialBroker
 from .canonical import digest, without
 from .crypto import SigningKey
+from .detection import HoldAdvisor, HoldVerdict
 from .grant import (
     Grant,
     caps_allow,
@@ -77,6 +79,7 @@ REASONS = {
     "reputation": "reputation below threshold",
     "intent": "request does not match the signed intent",
     "replay": "message replayed",
+    "hold": "held for a verdict",
 }
 
 AXES = ("capability", "classification", "reach", "time", "spend")
@@ -123,6 +126,7 @@ class ControlPlane:
         key: SigningKey,
         broker: Optional[CredentialBroker] = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        hold_advisor: Optional[HoldAdvisor] = None,
     ):
         self.policy_path = Path(policy_path)
         self.ledger = ledger
@@ -130,6 +134,7 @@ class ControlPlane:
         self.node_id = key.did
         self.broker = broker or CredentialBroker()
         self.clock = clock
+        self.hold_advisor = hold_advisor
         self._lock = threading.RLock()
         self.state = EngineState()
         self.reputation: Any = None  # set by the federation layer (Phase 3)
@@ -299,12 +304,24 @@ class ControlPlane:
         human_actor = None
         escalation_id = None
         spend_rows: list[tuple[str, str, str, str, Decimal]] = []
+        did = new_decision_id()
+
+        # AgentXDR hold check (DEC-07): a network call, so made before the lock,
+        # and only for a caller who passed the identity gates (hard denials stand
+        # without it). Fails closed inside the advisor.
+        hold: Optional[HoldVerdict] = None
+        if outcome is None and self.hold_advisor is not None:
+            hold = self.hold_advisor.consult(req, did)
 
         with self._lock:
             if outcome is None:
                 outcome, chain = self._check_chain(req, policy, peers, verified, now)
             if outcome is None:
                 outcome = self._authorize(req, policy, chain, verified, now)
+                # A held call policy would allow waits for a human verdict. A deny
+                # stays a deny; a policy escalation already waits for one.
+                if hold is not None and hold.hold and outcome.decision == "allow":
+                    outcome = Outcome("escalate", REASONS["hold"], "detection", detail=hold.detail)
 
             would_be = None
             final = outcome
@@ -315,7 +332,6 @@ class ControlPlane:
                     would_be = final.decision
                     final = Outcome("allow", "observe mode", final.failed_axis, final.failed_link, detail=final.detail)
 
-            did = new_decision_id()
             if final.decision == "escalate":
                 escalation_id = new_id("esc")
 
@@ -355,6 +371,8 @@ class ControlPlane:
                     "approval_id": req.context.approval_id,
                     "derived_from": req.context.derived_from or None,
                     "tainted": req.context.tainted or None,
+                    # Only when set: records of requests without it keep their shape.
+                    **({"consequence": req.context.consequence} if req.context.consequence is not None else {}),
                 },
                 "intent": intent_info,
                 "decision": final.decision,
@@ -371,6 +389,8 @@ class ControlPlane:
                 "request_digest": rdigest,
                 "pep": caller.name,
             }
+            if hold is not None:  # only with the AgentXDR hold check configured
+                record_body["hold"] = {"hold": hold.hold, "reasons": hold.reasons, "error": hold.error}
             self.ledger.append("decision", record_body, spend=spend_rows)
             for subject, currency, day, month, amount in spend_rows:
                 for pk in (f"day:{day}", f"month:{month}", "total"):

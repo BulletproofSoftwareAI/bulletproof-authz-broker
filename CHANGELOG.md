@@ -4,6 +4,25 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## Unreleased
+
+### Added
+
+- **AgentXDR hold check (DEC-07), off by default.** With `AAB_AGENTXDR_URL` set, each
+  decision is checked inline against AgentXDR's `POST /v1/ingest/router` before the
+  broker answers. A call AgentXDR holds (enforce mode: an unlabeled tool call, an
+  irreversible or financial call, or an exfiltration detection) that policy would allow
+  becomes `escalate` (`held for a verdict`, `failed_axis: detection`) and waits for a
+  human on the existing escalation surface. When AgentXDR cannot answer, unlabeled,
+  irreversible and financial calls are held and calls labeled `read_only` or
+  `reversible` proceed. Decision records carry a `hold` field when the check is on.
+  Settings: `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` (also
+  passed through by `compose.yaml`). Needs AgentXDR main after its PR 2 (unreleased).
+- Optional `context.consequence` on the decision contract (`read_only`, `reversible`,
+  `irreversible`, `financial`). Unset means unlabeled. When set it is part of the request
+  digest and of what a human approval is bound to; when unset, digests, approval
+  fingerprints and ledger records are byte-identical to before.
+
 ## 0.3.0 — 2026-12-11 — one-command standalone install
 
 A minor version because the install needs an image with the new entrypoint: `install.sh` and
