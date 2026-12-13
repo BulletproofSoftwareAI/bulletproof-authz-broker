@@ -191,6 +191,16 @@ printf '%s\n' "$out" | grep -q 'Existing node' || fail "second run did not repor
 [ ! -e "$WORK/second-tokens.json" ] || fail "second run wrote new tokens"
 [ "$(health_field node_id)" = "$node1" ] || fail "second run changed the node id"
 pass "re-run: same node, no new tokens"
+# When the release image could be pulled, it ran only after its signature verified, by digest.
+case $out in
+  *"building from this checkout instead"*) pass "re-run: release image not published yet; built from this checkout" ;;
+  *)
+    printf '%s\n' "$out" | grep -q 'Signature OK' || fail "the pulled release image ran without a signature check"
+    grep -q '^AAB_IMAGE=ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:[^@]*@sha256:[0-9a-f]\{64\}$' "$AAB_HOME/.env" ||
+      fail "the verified release image is not pinned by digest in .env"
+    pass "re-run: release image signature verified, running it by digest"
+    ;;
+esac
 
 # 3b. Another project name for this install directory is refused, so a stray AAB_PROJECT
 #     cannot purge this install's data or re-point the directory.

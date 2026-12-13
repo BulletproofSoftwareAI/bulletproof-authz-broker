@@ -52,7 +52,11 @@ sh install.sh
 It tries to pull this version's release image,
 `ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:<version>`. Until that image is
 published, or when it can't be pulled, it builds the image from the checkout instead;
-`--build` always builds. It then starts the broker on `http://127.0.0.1:8440` and waits
+`--build` always builds. A pulled release image runs only after `cosign verify` shows this
+repository's release workflow signed its digest, and the broker then runs that exact digest;
+without [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) the install
+stops and says so (`--build` needs no cosign, and `AAB_SKIP_VERIFY=1` runs the image
+unchecked). It then starts the broker on `http://127.0.0.1:8440` and waits
 until `/health` answers. On the first start the container creates the node itself: its
 Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `operator` and
 `approver` tokens. The tokens are shown once (or written to a 0600 file with
@@ -63,7 +67,7 @@ Ed25519 key, a starter policy with every agent in observe mode, and the `pep`, `
 | Re-run `sh install.sh` | Safe: keeps the node, its tokens and its ledger; upgrades the image in place |
 | `sh install.sh --uninstall` | Removes the container and network; keeps the data volume, so a re-install brings the same node back |
 | `sh install.sh --uninstall --purge` | Also deletes the data volume (node key, tokens, ledger), the image and the install files |
-| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`. All are written to `$AAB_HOME/.env` for plain `docker compose` use there. A re-run reads back the port, address and project, but picks the image afresh so that it upgrades. The project is fixed once installed: a run naming another `AAB_PROJECT` for the same `AAB_HOME` is refused, and so is an uninstall when `.env` does not record the project |
+| Settings | `AAB_HOME` (default `~/authz-broker`), `AAB_PORT` (8440), `AAB_BIND` (127.0.0.1), `AAB_PROJECT`, `AAB_IMAGE`, `AAB_SKIP_VERIFY`. All but the last are written to `$AAB_HOME/.env` for plain `docker compose` use there. A re-run reads back the port, address and project, but picks the image afresh so that it upgrades. The project is fixed once installed: a run naming another `AAB_PROJECT` for the same `AAB_HOME` is refused, and so is an uninstall when `.env` does not record the project |
 
 What it runs is [`compose.yaml`](compose.yaml): one non-root container with a read-only root
 filesystem, no capabilities, published on loopback only, and one named volume

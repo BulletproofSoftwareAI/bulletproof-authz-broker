@@ -6,6 +6,20 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## Unreleased
 
+### Security
+
+- **`install.sh` checks the release image's signature before it runs it.** After the pull it
+  reads the image's registry digest, runs `cosign verify` on that digest for this
+  repository's release (the organisation's shared `tool-release.yml` identity, issuer GitHub
+  Actions, and `--certificate-github-workflow-repository
+  BulletproofSoftwareAI/bulletproof-authz-broker`, without which another Bulletproof tool's
+  signed image would also pass), and runs exactly that digest (`AAB_IMAGE` in `.env` becomes
+  `<image>:<version>@sha256:…`). A signature that does not verify, a digest it cannot pin, or
+  a missing `cosign` stops the install before anything starts; the message names the ways
+  on: install cosign, `--build` from a checkout, or `AAB_SKIP_VERIFY=1` to run it unchecked
+  (said out loud). `--build` and an image named by `AAB_IMAGE` are not signature-checked, as
+  before. v0.3.0's `install.sh` pulled by tag and checked nothing.
+
 ### Added
 
 - **AgentXDR hold check (DEC-07), off by default.** With `AAB_AGENTXDR_URL` set, each
