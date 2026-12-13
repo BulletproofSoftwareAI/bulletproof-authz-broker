@@ -18,7 +18,7 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   resource sent no sensitivity and no sink trust was sent at all.
 
 - **AgentXDR hold check (DEC-07), off by default.** With `AAB_AGENTXDR_URL` set, each
-  decision is checked inline against AgentXDR's `POST /v1/ingest/router` before the
+  decision is checked inline against AgentXDR's `POST /v1/check` before the
   broker answers. A call AgentXDR holds (enforce mode: an unlabeled tool call, an
   irreversible or financial call, or an exfiltration detection) that policy would allow
   becomes `escalate` (`held for a verdict`, `failed_axis: detection`) and waits for a

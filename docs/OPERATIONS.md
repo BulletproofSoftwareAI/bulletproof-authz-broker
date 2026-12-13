@@ -65,7 +65,7 @@ PDP:
 | `AAB_VAULT_ALLOW_HTTP=1` | Development only: allow http Vault |
 | `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
-| `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/ingest/router` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
+| `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/check` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
 | `AAB_ADMIN_WRITES=1` | Let operators enroll agents and apply proposed grants over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
 

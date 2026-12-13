@@ -123,3 +123,18 @@ def test_exfiltration_shape_fails_closed_when_agentxdr_is_down(tmp_path, agent):
     assert plane.decide(agent.request(classification="internal", reach="email:partner.example", consequence="read_only"), PEP)["decision"] == "allow"
     rec = [r for r in plane.ledger.iter_kind("decision")][-1]
     assert rec["hold"]["reasons"] == [UNAVAILABLE]
+
+
+def test_decision_record_carries_the_data_flow_sent(tmp_path, agent):
+    plane = plane_with(tmp_path, agent, FakeXdr())
+    plane.decide(agent.request(classification="restricted", reach="email:partner.example", consequence="read_only"), PEP)
+    hold = [r for r in plane.ledger.iter_kind("decision")][-1]["hold"]
+    assert hold == {"hold": True, "reasons": ["exfiltration"], "error": None,
+                    "sink_trust": "untrusted", "data_sensitivity": "secret"}
+
+
+def test_the_check_goes_to_agentxdr_check_endpoint(tmp_path, agent):
+    fake = FakeXdr()
+    plane = plane_with(tmp_path, agent, fake)
+    plane.decide(agent.request(), PEP)
+    assert plane.hold_advisor.url == "http://xdr.test/v1/check" and len(fake.events) == 1

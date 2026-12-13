@@ -1,6 +1,6 @@
 """AgentXDR hold check (DEC-07): a call AgentXDR holds waits for a human verdict.
 
-AgentXDR is faked at the HTTP layer in the shape its ``POST /v1/ingest/router``
+AgentXDR is faked at the HTTP layer in the shape its ``POST /v1/check``
 answers (``{"record_id", "detections", "alert", "disposition": {...}}``).
 """
 
@@ -16,6 +16,10 @@ from aab.models import request_digest_body, request_fingerprint
 from helpers import PEP, Agent, base_policy, make_plane
 
 
+# What the default test request (reach internal, classification internal) sends about its data flow.
+SENT = {"sink_trust": "trusted", "data_sensitivity": "internal"}
+
+
 class FakeXdr:
     def __init__(self, action="hold", reasons=("unlabeled_tool_call",), status=200, body=None, down=False):
         self.action, self.reasons, self.status, self.body, self.down = action, list(reasons), status, body, down
@@ -25,7 +29,7 @@ class FakeXdr:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         if self.down:
             raise httpx.ConnectError("refused", request=request)
-        assert request.url.path == "/v1/ingest/router"
+        assert request.url.path == "/v1/check"
         self.events.append(json.loads(request.content))
         self.headers.append(request.headers)
         if self.body is not None:
@@ -66,7 +70,7 @@ def test_held_call_escalates_for_a_verdict(tmp_path, agent):
     esc = plane.ledger.get_escalation(r["escalation_id"])
     assert esc["status"] == "pending" and "unlabeled_tool_call" in esc["summary"]["why"]
     rec = last_decision(plane)
-    assert rec["hold"] == {"hold": True, "reasons": ["unlabeled_tool_call"], "error": None}
+    assert rec["hold"] == {"hold": True, "reasons": ["unlabeled_tool_call"], "error": None, **SENT}
     assert fake.headers[0]["authorization"] == "Bearer xdr-token"
 
 
@@ -91,7 +95,7 @@ def test_allow_from_agentxdr_lets_the_call_through(tmp_path, agent):
     plane = plane_with(tmp_path, agent, FakeXdr(action="allow", reasons=()))
     r = plane.decide(agent.request(), PEP)
     assert r["decision"] == "allow" and r["escalation_id"] is None
-    assert last_decision(plane)["hold"] == {"hold": False, "reasons": [], "error": None}
+    assert last_decision(plane)["hold"] == {"hold": False, "reasons": [], "error": None, **SENT}
 
 
 def test_a_policy_deny_stays_a_deny_when_held(tmp_path, agent):
@@ -148,7 +152,7 @@ def test_agentxdr_down_fails_open_for_a_labeled_read_only_or_reversible_call(tmp
     plane = plane_with(tmp_path, agent, FakeXdr(down=True))
     r = plane.decide(agent.request(consequence=label), PEP)
     assert r["decision"] == "allow"
-    assert last_decision(plane)["hold"] == {"hold": False, "reasons": [UNAVAILABLE], "error": "ConnectError"}
+    assert last_decision(plane)["hold"] == {"hold": False, "reasons": [UNAVAILABLE], "error": "ConnectError", **SENT}
 
 
 @pytest.mark.parametrize("context", [{"consequence": "irreversible"}, {"consequence": "financial"},
@@ -238,4 +242,4 @@ def test_advisor_from_env(monkeypatch):
     monkeypatch.setenv("AAB_AGENTXDR_URL", "http://127.0.0.1:8701")
     monkeypatch.setenv("AAB_AGENTXDR_TOKEN", "t")
     a = advisor_from_env()
-    assert a is not None and a.url == "http://127.0.0.1:8701/v1/ingest/router"
+    assert a is not None and a.url == "http://127.0.0.1:8701/v1/check"

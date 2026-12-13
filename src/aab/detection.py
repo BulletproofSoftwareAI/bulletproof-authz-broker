@@ -17,8 +17,13 @@ proceed?" is never a yes for those), and a call labeled ``read_only`` or
 ``reversible`` proceeds (fail-open, out-of-band). Either way the outage is
 recorded on the decision as ``agentxdr_unavailable`` with the error class.
 
-What is sent: the event-router wire shape AgentXDR's ``POST /v1/ingest/router``
-takes, with metadata only: agent instance, verb, decision id, origin from
+Where: AgentXDR's ``POST /v1/check``, which answers the hold question without
+recording a step. AgentXDR records the decision once, when it reads it from
+this broker's feed; the decision record's ``hold`` field carries what was sent
+about the data flow (sink trust, sensitivity), so AgentXDR's detection on that
+record sees it too.
+
+What is sent: the event-router wire shape, with metadata only: agent instance, verb, decision id, origin from
 ``context.tainted``, consequence class, the data sensitivity (the resource's
 classification mapped by the policy's ``detection.sensitivity``) and the sink
 trust (``trusted`` when ``context.reach`` matches a ``detection.trusted_reach``
@@ -60,6 +65,12 @@ class HoldVerdict:
     hold: bool
     reasons: list[str] = field(default_factory=list)  # AgentXDR's fixed reason codes, or UNAVAILABLE
     error: Optional[str] = None                      # error class only, never a body
+    sink_trust: Optional[str] = None                 # what was sent, recorded on the decision
+    data_sensitivity: Optional[str] = None
+
+    def record(self) -> dict:
+        return {"hold": self.hold, "reasons": self.reasons, "error": self.error,
+                "sink_trust": self.sink_trust, "data_sensitivity": self.data_sensitivity}
 
     @property
     def detail(self) -> str:
@@ -125,17 +136,18 @@ def hold_event(req: DecideRequest, decision_id: str, detection: Optional[Detecti
 
 
 class HoldAdvisor:
-    """Synchronous client for AgentXDR's inline ingest; one call per decision."""
+    """Synchronous client for AgentXDR's hold check; one call per decision."""
 
     def __init__(self, url: str, token: Optional[str] = None, timeout_s: float = 2.0,
                  client: Optional[httpx.Client] = None):
-        self.url = url.rstrip("/") + "/v1/ingest/router"
+        self.url = url.rstrip("/") + "/v1/check"
         self._headers = {"Authorization": f"Bearer {token}"} if token else {}
         self._client = client or httpx.Client(timeout=timeout_s)
         self.counters = {"consulted": 0, "held": 0, "unavailable": 0}
 
     def consult(self, req: DecideRequest, decision_id: str, detection: Optional[DetectionSettings] = None) -> HoldVerdict:
         self.counters["consulted"] += 1
+        sent = {"sink_trust": sink_trust_of(req, detection), "data_sensitivity": sensitivity_of(req, detection)}
         try:
             r = self._client.post(self.url, json=hold_event(req, decision_id, detection), headers=self._headers)
             r.raise_for_status()
@@ -150,12 +162,12 @@ class HoldAdvisor:
                            type(exc).__name__)
             if not fail_open:
                 self.counters["held"] += 1
-            return HoldVerdict(not fail_open, [UNAVAILABLE], type(exc).__name__)
+            return HoldVerdict(not fail_open, [UNAVAILABLE], type(exc).__name__, **sent)
         reasons = [str(x)[:64] for x in disposition.get("reasons") or [] if isinstance(x, str)][:8]
         if disposition["action"] == "hold":
             self.counters["held"] += 1
-            return HoldVerdict(True, reasons)
-        return HoldVerdict(False, reasons)
+            return HoldVerdict(True, reasons, **sent)
+        return HoldVerdict(False, reasons, **sent)
 
 
 def advisor_from_env() -> Optional[HoldAdvisor]:
