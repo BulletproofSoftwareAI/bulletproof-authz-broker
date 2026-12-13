@@ -185,7 +185,8 @@ def test_event_is_metadata_only_in_the_router_shape(agent):
     assert ev["source"] == "authz-broker" and ev["correlation_id"] == f"aab:{agent.instance}"
     p = ev["payload"]
     assert p == {"kind": "tool_call", "span_id": "dcn_1", "tool": "get", "agent_id": agent.instance,
-                 "token_id": "dcn_1", "scope": "get", "origin": "tool_content", "data_sensitivity": "internal"}
+                 "token_id": "dcn_1", "scope": "get", "origin": "tool_content", "data_sensitivity": "internal",
+                 "sink_trust": "untrusted"}
     blob = json.dumps(ev)
     assert "secret-id-42" not in blob and "pay.example.com" not in blob and "proof" not in blob
 

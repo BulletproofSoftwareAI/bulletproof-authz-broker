@@ -8,6 +8,15 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ### Added
 
+- **Exfiltration holds through the broker.** The AgentXDR hold check now sends the
+  call's data sensitivity and sink trust, from a new optional policy section
+  `detection` (`trusted_reach`, default `[internal]`; `sensitivity`, classification label
+  to AgentXDR's scale, default `confidential` -> `sensitive`, `restricted` -> `secret`).
+  AgentXDR's exfiltration rule (sensitive or secret data to an untrusted sink) can now
+  hold a broker call, and when AgentXDR cannot answer, a call of that shape is held even
+  if labeled `read_only` or `reversible`. Before this, a `confidential` or `restricted`
+  resource sent no sensitivity and no sink trust was sent at all.
+
 - **AgentXDR hold check (DEC-07), off by default.** With `AAB_AGENTXDR_URL` set, each
   decision is checked inline against AgentXDR's `POST /v1/ingest/router` before the
   broker answers. A call AgentXDR holds (enforce mode: an unlabeled tool call, an

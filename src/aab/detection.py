@@ -18,9 +18,17 @@ proceed?" is never a yes for those), and a call labeled ``read_only`` or
 recorded on the decision as ``agentxdr_unavailable`` with the error class.
 
 What is sent: the event-router wire shape AgentXDR's ``POST /v1/ingest/router``
-takes, with metadata only (agent instance, verb, decision id, origin from
-``context.tainted``, consequence class, resource classification). No proof, no
-resource id, no reach, no amount value.
+takes, with metadata only: agent instance, verb, decision id, origin from
+``context.tainted``, consequence class, the data sensitivity (the resource's
+classification mapped by the policy's ``detection.sensitivity``) and the sink
+trust (``trusted`` when ``context.reach`` matches a ``detection.trusted_reach``
+pattern, else ``untrusted``; not sent without a reach). Those last two are what
+AgentXDR's exfiltration rule reads: sensitive or secret data to an untrusted
+sink. No proof, no resource id, no reach value, no amount value.
+
+A call of that exfiltration shape is also held when AgentXDR cannot answer,
+whatever its consequence label: the ADR makes exfiltration inline and
+fail-closed.
 """
 
 from __future__ import annotations
@@ -31,14 +39,17 @@ from typing import Optional
 
 import httpx
 
+from .grant import normalize_reach, reach_matches
 from .ledger import now_iso
 from .logsafe import get_logger
 from .models import DecideRequest
+from .policy import DetectionSettings
 
 logger = get_logger(__name__)
 
-# AgentXDR's Sensitivity enum; any other classification is not sent.
+# AgentXDR's Sensitivity enum. Without policy settings, only these labels are sent.
 SENSITIVITIES = frozenset({"public", "internal", "sensitive", "secret"})
+EXFIL_SENSITIVITIES = frozenset({"sensitive", "secret"})
 UNAVAILABLE = "agentxdr_unavailable"
 # Labeled classes that proceed when AgentXDR cannot answer (fail-open).
 FAIL_OPEN = frozenset({"read_only", "reversible"})
@@ -62,7 +73,32 @@ def consequence_of(req: DecideRequest) -> Optional[str]:
     return req.context.consequence
 
 
-def hold_event(req: DecideRequest, decision_id: str) -> dict:
+def sensitivity_of(req: DecideRequest, detection: Optional[DetectionSettings]) -> Optional[str]:
+    label = req.resource.classification
+    if detection is None:
+        return label if label in SENSITIVITIES else None
+    return detection.sensitivity.get(label)
+
+
+def sink_trust_of(req: DecideRequest, detection: Optional[DetectionSettings]) -> Optional[str]:
+    """``trusted`` when the reach matches a trusted pattern, ``untrusted`` otherwise; None without a reach.
+
+    A reach that does not normalize (malformed, or a pattern) is untrusted.
+    """
+    if req.context.reach is None:
+        return None
+    reach = normalize_reach(req.context.reach)
+    patterns = detection.trusted_reach if detection is not None else ("internal",)
+    if reach is not None and any(reach_matches(p, reach) for p in patterns):
+        return "trusted"
+    return "untrusted"
+
+
+def exfiltration_shaped(req: DecideRequest, detection: Optional[DetectionSettings]) -> bool:
+    return sink_trust_of(req, detection) == "untrusted" and sensitivity_of(req, detection) in EXFIL_SENSITIVITIES
+
+
+def hold_event(req: DecideRequest, decision_id: str, detection: Optional[DetectionSettings] = None) -> dict:
     instance = req.principal.agent_instance
     payload: dict = {
         "kind": "tool_call",
@@ -76,8 +112,12 @@ def hold_event(req: DecideRequest, decision_id: str) -> dict:
     consequence = consequence_of(req)
     if consequence is not None:
         payload["consequence"] = consequence
-    if req.resource.classification in SENSITIVITIES:
-        payload["data_sensitivity"] = req.resource.classification
+    sensitivity = sensitivity_of(req, detection)
+    if sensitivity is not None:
+        payload["data_sensitivity"] = sensitivity
+    sink = sink_trust_of(req, detection)
+    if sink is not None:
+        payload["sink_trust"] = sink
     if req.delegation_chain:
         payload["parent_span_id"] = req.delegation_chain[-1].decision_id
     return {"category": "agent", "type": "tool_call", "source": "authz-broker", "timestamp": now_iso(),
@@ -94,10 +134,10 @@ class HoldAdvisor:
         self._client = client or httpx.Client(timeout=timeout_s)
         self.counters = {"consulted": 0, "held": 0, "unavailable": 0}
 
-    def consult(self, req: DecideRequest, decision_id: str) -> HoldVerdict:
+    def consult(self, req: DecideRequest, decision_id: str, detection: Optional[DetectionSettings] = None) -> HoldVerdict:
         self.counters["consulted"] += 1
         try:
-            r = self._client.post(self.url, json=hold_event(req, decision_id), headers=self._headers)
+            r = self._client.post(self.url, json=hold_event(req, decision_id, detection), headers=self._headers)
             r.raise_for_status()
             disposition = r.json().get("disposition")
             if not isinstance(disposition, dict) or disposition.get("action") not in ("hold", "allow"):
@@ -105,7 +145,7 @@ class HoldAdvisor:
         except (httpx.HTTPError, ValueError, AttributeError) as exc:
             # ValueError covers a non-JSON body; AttributeError a JSON body that is not an object.
             self.counters["unavailable"] += 1
-            fail_open = consequence_of(req) in FAIL_OPEN
+            fail_open = consequence_of(req) in FAIL_OPEN and not exfiltration_shaped(req, detection)
             logger.warning("AgentXDR hold check unavailable (%s): %s", "fail-open" if fail_open else "fail-closed",
                            type(exc).__name__)
             if not fail_open:

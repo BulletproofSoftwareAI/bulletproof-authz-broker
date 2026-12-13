@@ -12,6 +12,17 @@ delegation:
   max_age_s: 3600              # how long a delegation may be presented
   max_depth: 8
 
+# AgentXDR hold check (only used with AAB_AGENTXDR_URL set). What the broker
+# tells AgentXDR about a call's data flow, so its exfiltration rule (sensitive or
+# secret data to an untrusted sink) can hold the call. Both keys are optional.
+detection:
+  trusted_reach: [internal]    # reach patterns that are trusted sinks (default: [internal])
+  sensitivity:                 # classification label -> public | internal | sensitive | secret
+    public: public
+    internal: internal
+    confidential: sensitive
+    restricted: secret
+
 decisions:
   ttl_s: 60                    # a PEP must act on a decision within this
   approval_ttl_s: 3600         # a human approval is valid this long, once

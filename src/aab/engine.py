@@ -311,7 +311,7 @@ class ControlPlane:
         # without it). Fails closed inside the advisor.
         hold: Optional[HoldVerdict] = None
         if outcome is None and self.hold_advisor is not None:
-            hold = self.hold_advisor.consult(req, did)
+            hold = self.hold_advisor.consult(req, did, policy.detection)
 
         with self._lock:
             if outcome is None:

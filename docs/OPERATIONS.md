@@ -95,10 +95,17 @@ held (fail-closed) and calls labeled `read_only` or `reversible` proceed
 (`{hold, reasons, error}`); an outage is `reasons: ["agentxdr_unavailable"]`.
 
 What is sent is metadata only: agent instance, verb, decision id, origin
-(from `context.tainted`), consequence class and resource classification. No
-proof, resource id, reach or amount. The broker sends no sink trust, so
-AgentXDR's exfiltration rule (sensitive data to an untrusted sink) does not
-fire from this check yet. Each check adds one AgentXDR round trip to the
+(from `context.tainted`), consequence class, data sensitivity and sink trust.
+No proof, resource id, reach value or amount. The policy's `detection` section
+sets the last two (see `examples/policy.yaml`): `sensitivity` maps each
+classification label to AgentXDR's `public` / `internal` / `sensitive` /
+`secret` (default: those names to themselves, `confidential` to `sensitive`,
+`restricted` to `secret`; an unmapped label sends none), and `trusted_reach`
+lists the reach patterns that are trusted sinks (default `[internal]`; any
+other reach is `untrusted`; no reach sends no sink trust). AgentXDR holds
+sensitive or secret data headed to an untrusted sink as `exfiltration`, and
+the broker holds that shape itself when AgentXDR cannot answer, whatever the
+call's consequence label. Each check adds one AgentXDR round trip to the
 decision: PEPs time out after `AAB_TIMEOUT_S` (default 0.5 s), so keep
 AgentXDR's answer well under that or raise it on the PEPs. In Compose,
 `127.0.0.1` is the broker's own container: point the URL at an address the

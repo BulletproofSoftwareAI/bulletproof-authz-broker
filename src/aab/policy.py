@@ -212,6 +212,7 @@ class Policy:
     email: EmailSettings
     federation: dict
     raw: dict = field(repr=False, default_factory=dict)
+    detection: "DetectionSettings" = field(default_factory=lambda: DetectionSettings(("internal",), {}))
 
     def agent(self, agent_class: str) -> Optional[AgentPolicy]:
         return self.agents.get(agent_class)
@@ -220,7 +221,29 @@ class Policy:
         return self.levels.index(label)
 
 
+# AgentXDR's data-sensitivity scale (its ``Sensitivity`` enum).
+XDR_SENSITIVITIES = ("public", "internal", "sensitive", "secret")
+# Default mapping from classification labels to that scale: the AgentXDR names
+# map to themselves, and the default levels' two upper labels map up.
+DEFAULT_SENSITIVITY = {"public": "public", "internal": "internal", "confidential": "sensitive",
+                       "restricted": "secret", "sensitive": "sensitive", "secret": "secret"}
+
+
+@dataclass(frozen=True)
+class DetectionSettings:
+    """What the AgentXDR hold check (:mod:`aab.detection`) sends about a call's data flow.
+
+    ``trusted_reach``: reach patterns whose destination is a trusted sink; any
+    other reach is untrusted. ``sensitivity``: classification label ->
+    AgentXDR sensitivity. A label with no entry sends no sensitivity.
+    """
+
+    trusted_reach: tuple[str, ...]
+    sensitivity: dict[str, str]
+
+
 _TOP_KEYS = {
+    "detection",
     "policy_version",
     "classification_levels",
     "delegation",
@@ -361,6 +384,27 @@ def parse_policy(doc: Any) -> Policy:
                 raise PolicyError(f"{where}.endpoints must be https:// URLs")
         _int((entry or {}).get("lifetime_days", 7), f"{where}.lifetime_days", 1, 90)
 
+    det = _expect_keys(doc.get("detection") or {}, "detection", {"trusted_reach", "sensitivity"})
+    tr = det.get("trusted_reach", ["internal"])
+    if not isinstance(tr, list) or not all(isinstance(x, str) for x in tr):
+        raise PolicyError("detection.trusted_reach must be a list of reach patterns")
+    try:
+        trusted_reach = tuple(validate_reach_pattern(x) for x in tr)
+    except GrantError as exc:
+        raise PolicyError(f"detection.trusted_reach: {exc}") from exc
+    if "sensitivity" in det:
+        sens = det["sensitivity"]
+        if not isinstance(sens, dict):
+            raise PolicyError("detection.sensitivity must map classification label -> AgentXDR sensitivity")
+        for label, value in sens.items():
+            if label not in levels:
+                raise PolicyError(f"detection.sensitivity: {label!r} is not one of classification_levels {list(levels)}")
+            if value not in XDR_SENSITIVITIES:
+                raise PolicyError(f"detection.sensitivity.{label} must be one of {list(XDR_SENSITIVITIES)}")
+        sensitivity = dict(sens)
+    else:
+        sensitivity = {k: v for k, v in DEFAULT_SENSITIVITY.items() if k in levels}
+
     return Policy(
         version=version,
         digest=digest(_jsonable(doc)),
@@ -376,6 +420,7 @@ def parse_policy(doc: Any) -> Policy:
         email=email,
         federation=federation,
         raw=doc,
+        detection=DetectionSettings(trusted_reach, sensitivity),
     )
 
 
