@@ -118,11 +118,18 @@ CLI remote commands: `AAB_URL`, `AAB_TOKEN`.
 
 ## Roles and tokens
 
-`pep`, `attest_x509`, `operator`, `approver`, `auditor`. Give each PEP its
+`pep`, `attest_x509`, `operator`, `approver`, `auditor`, `responder`. Give each PEP its
 own token (`aab token create gateway --roles pep`; restart the PDP to load it) so the ledger names which
 enforcement point asked. Only grant `attest_x509` to a PEP that terminates
 mTLS and verifies the client's X.509-SVID itself. Tokens are stored as SHA-256
 hashes only.
+
+`responder` is for an automated responder that contains agents, such as AgentXDR
+(`aab token create agentxdr-contain --roles responder`). It may call `POST /v1/freeze`,
+and `POST /v1/unfreeze` only for a freeze whose latest freeze record a responder
+made: a freeze an operator placed stands until an operator lifts it (the call
+answers 403). It reads nothing else. Its freeze records carry `"role": "responder"`.
+A token holding `operator` as well acts as an operator.
 
 ## Console
 

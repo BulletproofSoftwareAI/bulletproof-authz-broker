@@ -81,6 +81,16 @@ CREATE TABLE IF NOT EXISTS escalations (
     decided_at TEXT,
     used_by TEXT
 );
+CREATE TABLE IF NOT EXISTS instance_owners (
+    agent_instance TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    agent_class TEXT NOT NULL,
+    claimed_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS instance_owners_no_update BEFORE UPDATE ON instance_owners
+    BEGIN SELECT RAISE(ABORT, 'instance owners are first-use only'); END;
+CREATE TRIGGER IF NOT EXISTS instance_owners_no_delete BEFORE DELETE ON instance_owners
+    BEGIN SELECT RAISE(ABORT, 'instance owners are first-use only'); END;
 CREATE TABLE IF NOT EXISTS nonces (
     scope TEXT NOT NULL,
     nonce TEXT NOT NULL,
@@ -402,6 +412,29 @@ class Ledger:
                 return True
             except sqlite3.IntegrityError:
                 return False
+
+    # --- instance owners ---------------------------------------------------
+
+    def claim_instance(self, agent_instance: str, owner: str, agent_class: str) -> str:
+        """Bind ``agent_instance`` to ``owner`` on first use; return the owner on file.
+
+        Atomic: of two first uses racing for one name, exactly one becomes the
+        owner and both callers are told which. The table is first-use only (no
+        update, no delete), so an instance name never changes hands.
+        """
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO instance_owners(agent_instance, owner, agent_class, claimed_at) VALUES (?,?,?,?)",
+                (agent_instance, owner, agent_class, now_iso()),
+            )
+            row = self._db.execute("SELECT owner FROM instance_owners WHERE agent_instance=?", (agent_instance,)).fetchone()
+        return row[0]
+
+    def instance_owners_backfilled(self) -> bool:
+        return self._meta("instance_owners_backfilled") is not None
+
+    def mark_instance_owners_backfilled(self) -> None:
+        self._set_meta("instance_owners_backfilled", now_iso())
 
     def close(self) -> None:
         with self._lock:

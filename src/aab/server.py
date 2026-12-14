@@ -299,19 +299,31 @@ def create_app(
             raise HTTPException(404, "no such record")
         return rec
 
-    @app.post("/v1/freeze")
-    def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator"))) -> dict:
+    def _freeze(body: FreezeBody, caller: PepCaller, unfreeze: bool) -> dict:
+        # A responder token (an automated responder such as AgentXDR) may freeze,
+        # and lift only its own freezes; holding operator as well lifts that limit.
+        responder = "operator" not in caller.roles
         try:
-            return plane.freeze(actor=caller.name, agent_instance=body.agent_instance, agent_class=body.agent_class, reason=body.reason)
+            return plane.freeze(
+                actor=caller.name,
+                agent_instance=body.agent_instance,
+                agent_class=body.agent_class,
+                reason=body.reason,
+                unfreeze=unfreeze,
+                responder=responder,
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
+
+    @app.post("/v1/freeze")
+    def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:
+        return _freeze(body, caller, unfreeze=False)
 
     @app.post("/v1/unfreeze")
-    def unfreeze(body: FreezeBody, caller: PepCaller = Depends(role("operator"))) -> dict:
-        try:
-            return plane.freeze(actor=caller.name, agent_instance=body.agent_instance, agent_class=body.agent_class, reason=body.reason, unfreeze=True)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+    def unfreeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:
+        return _freeze(body, caller, unfreeze=True)
 
     @app.get("/v1/escalations")
     def escalations(status: Optional[str] = Query("pending", pattern=r"^(pending|approved|rejected|used)$"), _c: PepCaller = Depends(role("approver", "operator"))) -> dict:

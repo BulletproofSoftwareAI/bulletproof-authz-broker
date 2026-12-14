@@ -38,8 +38,23 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    proof may bind to the request (`request_digest`). Failure is a *hard* deny.
 2. **Bind.** The verified identity must be one of the agent class's
    `identities` in policy, the card (if any) must attest the same class and
-   version, and pinned `versions` must match. A frozen class or instance is
-   denied here. Hard.
+   version, and pinned `versions` must match. The `agent_instance` name must
+   belong to this identity: its first use that gets this far ties the name to
+   the identity (`<scheme>:<subject>`) for good, in the ledger database's
+   first-use-only `instance_owners` table, and any other identity naming it,
+   in any class, is denied (`agent_instance is bound to another identity`).
+   A frozen class or instance is denied here. Hard.
+
+   Policy load refuses one identity binding listed under two agent classes
+   (`card-issuer:` bindings excepted, since each card attests one class), so a
+   key acts as one class only and a class freeze contains it.
+
+   The instance name is still chosen by the agent, so ownership is
+   first-come: an identity that uses a name first holds it. Per-invocation
+   instance ids should be unpredictable (a random UUID, say), so no other agent
+   can take a name before its owner uses it. A ledger written before instance
+   owners existed is read once at start-up to seed them (earliest verified,
+   bound decision per name wins).
 3. **Intent (email only).** A signed intent must be exactly the request, and
    its `jti` is spent once (see Email below). Hard.
 4. **Chain.** Each delegation link must be a recorded allow of a delegation
@@ -236,6 +251,7 @@ Public: `GET /health`, `GET /.well-known/aab-node.json`, `POST /v1/decisions/ver
 | `operator` | freeze/unfreeze, `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents` and `POST /v1/policy/propose/apply` |
 | `auditor` | feed, `GET /v1/feed/stream` (SSE), replay, records, ledger verify, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/ledger/export` |
 | `approver` | `GET /v1/escalations[/{id}]`, `POST …/approve`, `POST …/reject` |
+| `responder` | `POST /v1/freeze`; `POST /v1/unfreeze` only for a freeze a responder made (403 otherwise) |
 
 The console is static files served at `/console` (no token needed to load them; every data call
 it makes carries the signed-in token). Its responses carry a `default-src 'self'` CSP with no

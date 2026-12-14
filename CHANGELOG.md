@@ -6,6 +6,36 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## Unreleased
 
+### Security
+
+- **An `agent_instance` name now belongs to the identity that first used it.** The name is
+  the agent's own claim; until now any key bound to a class could act under any instance
+  name, including one another key was using, so an instance freeze, an instance replay or
+  AgentXDR's attribution could land on the wrong agent. The first decision whose identity
+  verifies and binds ties the name to that identity (`<scheme>:<subject>`), across all
+  classes; any other identity naming it gets a hard `identity not bound to agent class`
+  deny with detail `agent_instance is bound to another identity`, in observe mode too.
+  Owners live in a new first-use-only `instance_owners` table in the ledger database; on
+  the first start after upgrading, the broker seeds it once from the ledger (earliest
+  verified, bound decision per name wins). Ownership is first-come, so per-invocation ids
+  should be unpredictable. **Upgrade note:** a deployment where two keys share an instance
+  name will see the later key denied; give each its own name.
+- **Policy load refuses one identity binding under two agent classes.** A key listed under
+  two classes could act as either, so freezing one class left it working as the other. The
+  error names both classes, never the key. `card-issuer:` bindings are exempt (each card
+  attests one class, which the binding check enforces). **Upgrade note:** a policy with such
+  a binding no longer loads; at start-up the node refuses to start, and `POST
+  /v1/policy/reload` keeps the old policy and answers with the error.
+
+### Added
+
+- **`responder` role** for an automated responder such as AgentXDR, instead of a full
+  `operator` token. It may call `POST /v1/freeze`, and `POST /v1/unfreeze` only for a freeze
+  whose latest freeze record a responder made: an operator's freeze stands until an operator
+  lifts it (403). It reads and decides nothing. Its freeze records carry `"role":
+  "responder"`; other control records keep their shape. A token that also holds `operator`
+  acts as an operator.
+
 ### Documentation
 
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) records how the three

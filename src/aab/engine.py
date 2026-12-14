@@ -35,7 +35,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .attribution import CARD_CLASS_DETAIL, NOT_BOUND_DETAIL, NOT_ENROLLED_DETAIL, attributed_principal
+from .attribution import BINDING_REASON, CARD_CLASS_DETAIL, NOT_BOUND_DETAIL, NOT_ENROLLED_DETAIL, attributed_principal
 from .broker import CredentialBroker
 from .canonical import digest, without
 from .crypto import SigningKey
@@ -109,10 +109,26 @@ class _ChainEntry:
     grant: Grant
 
 
+#: The responder role (auth.ROLES): freeze, and lift only its own freezes.
+RESPONDER_ROLE = "responder"
+#: Binding denial: the instance name was first used by another identity. The
+#: class claim held (the key is bound to that class), so the record stays
+#: attributable as written; this detail says the instance name was not the caller's.
+INSTANCE_OWNED_DETAIL = "agent_instance is bound to another identity"
+
+
+def instance_owner(scheme: str, subject: str) -> str:
+    """The owner string an instance name is bound to: ``<scheme>:<subject>``."""
+    return f"{scheme}:{subject}"
+
+
 @dataclass
 class EngineState:
     frozen_instances: set[str] = field(default_factory=set)
     frozen_classes: set[str] = field(default_factory=set)
+    # Freezes whose latest freeze record came from a responder-only token, keyed
+    # ("agent_class" | "agent_instance", name). Only these may a responder lift.
+    responder_frozen: set[tuple[str, str]] = field(default_factory=set)
     spend: dict[tuple[str, str, str], Decimal] = field(default_factory=dict)
 
 
@@ -188,6 +204,11 @@ class ControlPlane:
                 bucket, key = (st.frozen_instances, inst) if inst else (st.frozen_classes, cls)
                 if key:
                     (bucket.add if cap == "aab.freeze" else bucket.discard)(key)
+                    marker = ("agent_instance", inst) if inst else ("agent_class", cls)
+                    if cap == "aab.freeze" and rec.get("role") == RESPONDER_ROLE:
+                        st.responder_frozen.add(marker)
+                    else:
+                        st.responder_frozen.discard(marker)
         for subject, currency, day, month, amount in self.ledger.spend_rows():
             a = Decimal(amount)
             for pk in (f"day:{day}", f"month:{month}", "total"):
@@ -195,28 +216,72 @@ class ControlPlane:
                 st.spend[k] = st.spend.get(k, Decimal(0)) + a
         with self._lock:
             self.state = st
+        self._backfill_instance_owners()
+
+    def _backfill_instance_owners(self) -> None:
+        """Once per ledger: seed instance owners from decisions made before they existed.
+
+        A decision whose identity verified and whose binding held claimed its
+        instance name; the earliest such decision per name wins, as first use
+        would have. Runs at most once (a meta flag), before the node serves.
+        """
+        if self.ledger.instance_owners_backfilled():
+            return
+        for rec in self.ledger.iter_kind("decision"):
+            p = rec.get("principal") or {}
+            ident = p.get("identity") or {}
+            if ident.get("verified") is not True or rec.get("reason") == BINDING_REASON:
+                continue
+            inst, cls, scheme, subject = p.get("agent_instance"), p.get("agent_class"), ident.get("scheme"), ident.get("subject")
+            if inst and cls and scheme and subject:
+                self.ledger.claim_instance(inst, instance_owner(scheme, subject), cls)
+        self.ledger.mark_instance_owners_backfilled()
 
     # --- control actions ----------------------------------------------------
 
-    def freeze(self, *, actor: str, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, reason: str = "", unfreeze: bool = False) -> dict:
+    def freeze(
+        self,
+        *,
+        actor: str,
+        agent_instance: Optional[str] = None,
+        agent_class: Optional[str] = None,
+        reason: str = "",
+        unfreeze: bool = False,
+        responder: bool = False,
+    ) -> dict:
+        """Freeze (or lift a freeze on) one instance or one class.
+
+        ``responder`` marks a caller holding the responder role and not the
+        operator role (an automated responder such as AgentXDR). It may freeze
+        anything, but may lift only a freeze whose latest freeze record a
+        responder made: an operator's freeze stands until an operator lifts it.
+        Its records carry ``"role": "responder"``; others keep their shape.
+        """
         if bool(agent_instance) == bool(agent_class):
             raise ValueError("freeze exactly one of agent_instance or agent_class")
         cap = "aab.unfreeze" if unfreeze else "aab.freeze"
+        marker = ("agent_instance", agent_instance) if agent_instance else ("agent_class", agent_class)
         with self._lock:
-            rec = self.ledger.append(
-                "control",
-                {
-                    "action": {"capability": cap, "verb": "unfreeze" if unfreeze else "freeze"},
-                    "principal": {"agent_class": agent_class, "agent_instance": agent_instance} if agent_class or agent_instance else None,
-                    "target": {"agent_instance": agent_instance} if agent_instance else {"agent_class": agent_class},
-                    "human_actor": actor,
-                    "reason": reason[:500],
-                    "policy_version": self.policy.version,
-                },
-            )
+            if unfreeze and responder and marker not in self.state.responder_frozen:
+                raise PermissionError("a responder may lift only a freeze a responder made")
+            body: dict[str, Any] = {
+                "action": {"capability": cap, "verb": "unfreeze" if unfreeze else "freeze"},
+                "principal": {"agent_class": agent_class, "agent_instance": agent_instance} if agent_class or agent_instance else None,
+                "target": {"agent_instance": agent_instance} if agent_instance else {"agent_class": agent_class},
+                "human_actor": actor,
+                "reason": reason[:500],
+                "policy_version": self.policy.version,
+            }
+            if responder:
+                body["role"] = RESPONDER_ROLE
+            rec = self.ledger.append("control", body)
             bucket = self.state.frozen_instances if agent_instance else self.state.frozen_classes
             key = agent_instance or agent_class
             (bucket.discard if unfreeze else bucket.add)(key)
+            if not unfreeze and responder:
+                self.state.responder_frozen.add(marker)
+            else:
+                self.state.responder_frozen.discard(marker)
         return rec
 
     def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
@@ -505,6 +570,12 @@ class ControlPlane:
             return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent version")
         if agent.versions and req.principal.agent_version not in agent.versions:
             return Outcome("deny", REASONS["binding"], hard=True, detail="agent version is not pinned in policy")
+        # agent_instance is the caller's own claim. Its first verified, bound use
+        # ties the name to that identity for good, so no other key (in this class
+        # or another) can act, be frozen or be replayed under it.
+        owner = instance_owner(v.scheme, v.subject)
+        if self.ledger.claim_instance(req.principal.agent_instance, owner, req.principal.agent_class) != owner:
+            return Outcome("deny", REASONS["binding"], hard=True, detail=INSTANCE_OWNED_DETAIL)
         if self.is_frozen(req.principal.agent_class, req.principal.agent_instance):
             return Outcome("deny", REASONS["frozen"], hard=True)
         return None
