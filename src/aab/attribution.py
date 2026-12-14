@@ -8,8 +8,9 @@ the claim exactly as sent (it is evidence), and records two outcomes beside it:
   claimed class and instance prove nothing.
 * ``reason`` is ``identity not bound to agent class`` with one of the
   :data:`UNBOUND_DETAILS` when a proof verified but that identity is not bound to
-  the class it claimed (or the class is not enrolled). A ``did:key`` costs
-  nothing to make, so the class and instance it names prove nothing either. The
+  the class it claimed (or the class is not enrolled), or the ``agent_instance``
+  it named belongs to another identity. A ``did:key`` costs nothing to make,
+  so the class and instance it names prove nothing either. The
   same reason also covers a bound identity running an unpinned or mis-attested
   *version*; that agent is who it says it is, and stays attributed.
 
@@ -35,13 +36,18 @@ BINDING_REASON = "identity not bound to agent class"
 NOT_ENROLLED_DETAIL = "agent class is not enrolled in policy"
 NOT_BOUND_DETAIL = "verified identity is not bound to this agent class"
 CARD_CLASS_DETAIL = "agent card attests a different agent class"
-UNBOUND_DETAILS = (NOT_ENROLLED_DETAIL, NOT_BOUND_DETAIL, CARD_CLASS_DETAIL)
+#: The class claim held but the agent_instance name belongs to another identity.
+#: The record names someone else's instance, so it is not charged to that name.
+INSTANCE_OWNED_DETAIL = "agent_instance is bound to another identity"
+UNBOUND_DETAILS = (NOT_ENROLLED_DETAIL, NOT_BOUND_DETAIL, CARD_CLASS_DETAIL, INSTANCE_OWNED_DETAIL)
 
 #: SQL over ``records.body``: true for a decision whose principal must not be attributed,
 #: false otherwise (never NULL). Bind :data:`UNATTRIBUTABLE_PARAMS` in order.
 UNATTRIBUTABLE_SQL = (
     "(kind = 'decision' AND (coalesce(json_extract(body, '$.principal.identity.verified'), 1) = 0"
-    " OR (coalesce(json_extract(body, '$.reason'), '') = ? AND coalesce(json_extract(body, '$.detail'), '') IN (?, ?, ?))))"
+    " OR (coalesce(json_extract(body, '$.reason'), '') = ? AND coalesce(json_extract(body, '$.detail'), '') IN ("
+    + ", ".join("?" * len(UNBOUND_DETAILS))
+    + "))))"
 )
 UNATTRIBUTABLE_PARAMS = (BINDING_REASON, *UNBOUND_DETAILS)
 

@@ -115,7 +115,7 @@ const UNVERIFIED = "unverified:";
 const BINDING_REASON = "identity not bound to agent class";
 // The binding denials in which the identity was never tied to the class it named; a bound
 // identity denied only for its version is who it says it is.
-const UNBOUND_DETAILS = ["agent class is not enrolled in policy", "verified identity is not bound to this agent class", "agent card attests a different agent class"];
+const UNBOUND_DETAILS = ["agent class is not enrolled in policy", "verified identity is not bound to this agent class", "agent card attests a different agent class", "agent_instance is bound to another identity"];
 const unverifiedLabel = (n) => (n == null ? n : String(n).startsWith(UNVERIFIED) ? String(n) : UNVERIFIED + n);
 function attributable(d) {
   if ((d.kind || "decision") !== "decision") return true;

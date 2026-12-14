@@ -97,7 +97,7 @@ def _forget_owners(db_path):
     """Make the ledger look like one written before instance owners existed."""
     db = sqlite3.connect(db_path)
     db.executescript(
-        "DROP TRIGGER instance_owners_no_delete; DELETE FROM instance_owners;"
+        "DELETE FROM instance_owners;"
         " DELETE FROM meta WHERE key='instance_owners_backfilled';"
     )
     db.commit()
@@ -137,20 +137,71 @@ def test_backfill_runs_once(tmp_path):
     assert plane2.decide(a2.request(), PEP)["decision"] == "allow"
 
 
-def test_owner_table_is_first_use_only(tmp_path):
+def test_owner_rows_never_change_hands_in_place(tmp_path):
     a1, _ = _two_keys_one_class()
     plane = make_plane(tmp_path, base_policy(a1))
     plane.decide(a1.request(), PEP)
     with pytest.raises(sqlite3.IntegrityError):
         plane.ledger._db.execute("UPDATE instance_owners SET owner='did:x' WHERE agent_instance='inst-x'")
-    with pytest.raises(sqlite3.IntegrityError):
-        plane.ledger._db.execute("DELETE FROM instance_owners")
+
+
+def test_operator_release_frees_a_name_and_survives_a_rebuild(tmp_path):
+    a1, a2 = _two_keys_one_class()
+    plane = make_plane(tmp_path, base_policy(a1, a2))
+    plane.decide(a1.request(), PEP)
+    rec = plane.release_instance(actor="oncall", agent_instance="inst-x", reason="taken by the wrong agent")
+    assert rec["action"]["capability"] == "aab.instance.release" and rec["human_actor"] == "oncall"
+    assert plane.decide(a2.request(), PEP)["decision"] == "allow"  # a new first use
+    assert _detail(plane, plane.decide(a1.request(), PEP)) == INSTANCE_OWNED_DETAIL
+    # A rebuilt owner table replays claims and releases in order: a2 still owns it.
+    plane.ledger.close()
+    _forget_owners(tmp_path / "ledger.db")
+    plane2 = make_plane(tmp_path, base_policy(a1, a2))
+    assert plane2.decide(a2.request(), PEP)["decision"] == "allow"
+    assert _detail(plane2, plane2.decide(a1.request(), PEP)) == INSTANCE_OWNED_DETAIL
+
+
+def test_squatter_denials_are_not_charged_to_the_owner(tmp_path):
+    owner = Agent("research-agent", instance="victim")
+    squatter = Agent("writer-agent", instance="victim")
+    plane = make_plane(tmp_path, base_policy(owner, squatter))
+    plane.decide(owner.request(), PEP)
+    for _ in range(3):
+        plane.decide(squatter.request(), PEP)
+    own = plane.ledger.replay(agent_instance="victim")
+    assert [r["decision"] for r in own] == ["allow"]
+    filed = plane.ledger.replay(agent_instance="unverified:victim")
+    assert len(filed) == 3 and all(r["principal"]["agent_class"] == "writer-agent" for r in filed)
+
+
+def test_a_key_bound_by_name_cannot_act_as_another_class_by_card(tmp_path):
+    from aab.cards import issue_card
+    from aab.crypto import SigningKey
+    from aab.models import DecideRequest
+    from helpers import VERSION
+
+    issuer = SigningKey.generate()
+    k = Agent("b-agent", instance="nhi-k")
+    grant = {"capabilities": {"db.read": ["get"]}, "ceiling": "internal", "reach": ["internal"]}
+    doc = {"policy_version": "t", "identity": {"agent_card": {"issuers": [issuer.did]}},
+           "agents": {"a-agent": {"mode": "enforce", "identities": [f"card-issuer:{issuer.did}"], "grant": grant},
+                      "b-agent": {"mode": "enforce", "identities": [k.did], "grant": grant}}}
+    plane = make_plane(tmp_path, doc)
+    card = issue_card(issuer, agent_class="a-agent", agent_key=k.did, agent_version=VERSION)
+    req = DecideRequest.model_validate({
+        "principal": {"agent_class": "a-agent", "agent_version": VERSION, "agent_instance": "nhi-k",
+                      "identity": {"scheme": "agent-card", "subject": k.did, "proof": k.proof(), "card": card}},
+        "action": {"capability": "db.read", "verb": "get"},
+        "resource": {"id": "r", "classification": "internal"}, "context": {"reach": "internal"}, "surface": "a2a"})
+    r = plane.decide(req, PEP)
+    assert (r["decision"], _detail(plane, r)) == ("deny", "verified identity is not bound to this agent class")
+    assert plane.decide(k.request(), PEP)["decision"] == "allow"  # as its own class it works
 
 
 def test_racing_first_uses_pick_exactly_one_owner(tmp_path):
     a1 = Agent("research-agent")
     plane = make_plane(tmp_path, base_policy(a1))
-    owners = [instance_owner("did", f"did:key:z{i}") for i in range(16)]
+    owners = [instance_owner(f"did:key:z{i}") for i in range(16)]
     got: list[str] = []
     start = threading.Barrier(len(owners))
 

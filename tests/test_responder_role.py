@@ -15,6 +15,7 @@ TOKENS = {
     "op": ("oncall", ["operator"]),
     "resp": ("agentxdr-contain", ["responder"]),
     "both": ("lead", ["operator", "responder"]),
+    "pr": ("gw-responder", ["pep", "responder"]),
 }
 CLS = {"agent_class": "research-agent"}
 
@@ -74,6 +75,17 @@ def test_operator_refreeze_takes_the_freeze_over(env, agent):
     assert plane.decide(agent.request(), PEP)["decision"] == "allow"
 
 
+def test_refreezing_an_operator_freeze_does_not_hand_it_to_the_responder(tmp_path, agent):
+    client, plane = _env(tmp_path, agent)
+    client.post("/v1/freeze", json=CLS, headers=H("op"))
+    assert client.post("/v1/freeze", json=CLS, headers=H("resp")).status_code == 200
+    assert client.post("/v1/unfreeze", json=CLS, headers=H("resp")).status_code == 403
+    assert plane.decide(agent.request(), PEP)["reason"] == "frozen"
+    client2, plane2 = _env(tmp_path, agent)  # the same after a restart
+    assert client2.post("/v1/unfreeze", json=CLS, headers=H("resp")).status_code == 403
+    assert plane2.decide(agent.request(), PEP)["reason"] == "frozen"
+
+
 def test_responder_cannot_lift_what_is_not_frozen(env):
     client, _ = env
     assert client.post("/v1/unfreeze", json=CLS, headers=H("resp")).status_code == 403
@@ -96,6 +108,21 @@ def test_operator_plus_responder_acts_as_operator(env):
     r = client.post("/v1/unfreeze", json=CLS, headers=H("both"))
     assert r.status_code == 200 and "role" not in r.json()
     assert "role" not in client.post("/v1/freeze", json=CLS, headers=H("both")).json()
+
+
+def test_responder_with_other_roles_stays_a_responder(env):
+    client, _ = env
+    client.post("/v1/freeze", json=CLS, headers=H("op"))
+    assert client.post("/v1/unfreeze", json=CLS, headers=H("pr")).status_code == 403
+    assert client.post("/v1/freeze", json={"agent_instance": "nhi-2"}, headers=H("pr")).json()["role"] == "responder"
+
+
+def test_only_operators_release_instance_names(env):
+    client, _ = env
+    for tok in ("resp", "pep", "pr"):
+        assert client.post("/v1/instances/release", json={"agent_instance": "x"}, headers=H(tok)).status_code == 403
+    r = client.post("/v1/instances/release", json={"agent_instance": "x", "reason": "wrong owner"}, headers=H("op"))
+    assert r.status_code == 200 and r.json()["target"] == {"agent_instance": "x"}
 
 
 def test_operator_records_keep_their_shape(env):
@@ -121,6 +148,8 @@ def test_responder_ownership_survives_restart(tmp_path, agent):
         ("get", "/v1/escalations", None),
         ("get", "/v1/policy", None),
         ("post", "/v1/policy/reload", None),
+        ("get", "/v1/replay?agent_instance=x", None),
+        ("get", "/v1/ledger/verify", None),
         ("post", "/v1/decide", {}),
     ],
 )

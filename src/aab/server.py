@@ -87,6 +87,11 @@ class FreezeBody(_Body):
     reason: str = Field("", max_length=500)
 
 
+class InstanceReleaseBody(_Body):
+    agent_instance: str = Field(..., min_length=1, max_length=200)
+    reason: str = Field("", max_length=500)
+
+
 class RedeemBody(_Body):
     decision_id: str = Field(..., max_length=100)
     credential_id: str = Field(..., max_length=100)
@@ -316,6 +321,11 @@ def create_app(
             raise HTTPException(400, str(exc)) from None
         except PermissionError as exc:
             raise HTTPException(403, str(exc)) from None
+
+    @app.post("/v1/instances/release")
+    def release_instance(body: InstanceReleaseBody, caller: PepCaller = Depends(role("operator"))) -> dict:
+        """Free an instance name taken by the wrong agent; its next verified use owns it."""
+        return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=body.reason)
 
     @app.post("/v1/freeze")
     def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:

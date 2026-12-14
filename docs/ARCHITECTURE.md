@@ -40,21 +40,30 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    `identities` in policy, the card (if any) must attest the same class and
    version, and pinned `versions` must match. The `agent_instance` name must
    belong to this identity: its first use that gets this far ties the name to
-   the identity (`<scheme>:<subject>`) for good, in the ledger database's
-   first-use-only `instance_owners` table, and any other identity naming it,
-   in any class, is denied (`agent_instance is bound to another identity`).
-   A frozen class or instance is denied here. Hard.
+   the identity's subject in the ledger database's `instance_owners` table,
+   and any other identity naming it, in any class, is denied (`agent_instance
+   is bound to another identity`). Those denials name someone else's
+   instance, so views file them under `unverified:<name>` like other binding
+   failures. A frozen class or instance is denied here. Hard.
 
    Policy load refuses one identity binding listed under two agent classes
-   (`card-issuer:` bindings excepted, since each card attests one class), so a
-   key acts as one class only and a class freeze contains it.
+   (`card-issuer:` bindings excepted, since each card attests one class), and
+   a key bound by name to one class is refused when it presents a card for
+   another. A key bound only through card issuers can still hold cards for
+   several classes; each card is checked, but a class freeze then contains
+   that key only under that class.
 
    The instance name is still chosen by the agent, so ownership is
-   first-come: an identity that uses a name first holds it. Per-invocation
-   instance ids should be unpredictable (a random UUID, say), so no other agent
-   can take a name before its owner uses it. A ledger written before instance
-   owners existed is read once at start-up to seed them (earliest verified,
-   bound decision per name wins).
+   first-come: any bound identity can take a name before its intended owner
+   uses it. Per-invocation instance ids should be unpredictable (a random
+   UUID, say). An operator frees a name taken by the wrong agent with `POST
+   /v1/instances/release` (a signed control record); its next verified use
+   owns it. The claim is made at this step, so a call later denied (intent,
+   chain or grant) has still claimed its name. The table keeps one row per
+   name ever used and is never pruned, so it grows with the number of distinct
+   instance names. It is derived state, outside the signed chain: a ledger
+   written before it existed, or copied to a fresh database, is read once at
+   start-up to rebuild it (claims and releases in ledger order).
 3. **Intent (email only).** A signed intent must be exactly the request, and
    its `jti` is spent once (see Email below). Hard.
 4. **Chain.** Each delegation link must be a recorded allow of a delegation
@@ -248,7 +257,7 @@ Public: `GET /health`, `GET /.well-known/aab-node.json`, `POST /v1/decisions/ver
 | any role | `GET /v1/whoami` |
 | `pep` | `POST /v1/decide`, `/v1/credentials/redeem`, `/v1/observations`, `/v1/outages`; `GET /v1/federation/reputation`, `/v1/federation/directory` |
 | `attest_x509` | (with `pep`) may present X.509-SVIDs it verified over mTLS |
-| `operator` | freeze/unfreeze, `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents` and `POST /v1/policy/propose/apply` |
+| `operator` | freeze/unfreeze, `POST /v1/instances/release`, `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents` and `POST /v1/policy/propose/apply` |
 | `auditor` | feed, `GET /v1/feed/stream` (SSE), replay, records, ledger verify, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/ledger/export` |
 | `approver` | `GET /v1/escalations[/{id}]`, `POST …/approve`, `POST …/reject` |
 | `responder` | `POST /v1/freeze`; `POST /v1/unfreeze` only for a freeze a responder made (403 otherwise) |

@@ -89,8 +89,6 @@ CREATE TABLE IF NOT EXISTS instance_owners (
 );
 CREATE TRIGGER IF NOT EXISTS instance_owners_no_update BEFORE UPDATE ON instance_owners
     BEGIN SELECT RAISE(ABORT, 'instance owners are first-use only'); END;
-CREATE TRIGGER IF NOT EXISTS instance_owners_no_delete BEFORE DELETE ON instance_owners
-    BEGIN SELECT RAISE(ABORT, 'instance owners are first-use only'); END;
 CREATE TABLE IF NOT EXISTS nonces (
     scope TEXT NOT NULL,
     nonce TEXT NOT NULL,
@@ -419,8 +417,9 @@ class Ledger:
         """Bind ``agent_instance`` to ``owner`` on first use; return the owner on file.
 
         Atomic: of two first uses racing for one name, exactly one becomes the
-        owner and both callers are told which. The table is first-use only (no
-        update, no delete), so an instance name never changes hands.
+        owner and both callers are told which. Rows are never updated, so a name
+        changes hands only through :meth:`release_instance`, which the engine
+        calls only after writing a signed release record.
         """
         with self._lock:
             self._db.execute(
@@ -429,6 +428,10 @@ class Ledger:
             )
             row = self._db.execute("SELECT owner FROM instance_owners WHERE agent_instance=?", (agent_instance,)).fetchone()
         return row[0]
+
+    def release_instance(self, agent_instance: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM instance_owners WHERE agent_instance=?", (agent_instance,))
 
     def instance_owners_backfilled(self) -> bool:
         return self._meta("instance_owners_backfilled") is not None

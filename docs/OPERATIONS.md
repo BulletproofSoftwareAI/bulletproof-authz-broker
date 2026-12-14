@@ -126,9 +126,9 @@ hashes only.
 
 `responder` is for an automated responder that contains agents, such as AgentXDR
 (`aab token create agentxdr-contain --roles responder`). It may call `POST /v1/freeze`,
-and `POST /v1/unfreeze` only for a freeze whose latest freeze record a responder
-made: a freeze an operator placed stands until an operator lifts it (the call
-answers 403). It reads nothing else. Its freeze records carry `"role": "responder"`.
+and `POST /v1/unfreeze` only for a freeze a responder placed on a target that was
+not already frozen: a freeze an operator placed stands until an operator lifts it
+(the call answers 403), even if a responder freezes the same target again. It reads nothing else. Its freeze records carry `"role": "responder"`.
 A token holding `operator` as well acts as an operator.
 
 ## Console
@@ -146,6 +146,7 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 | Task | Command |
 | --- | --- |
 | Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
+| Free an instance name another agent took | `POST /v1/instances/release {"agent_instance": "…", "reason": "…"}` (operator); its next verified use owns it |
 | Unfreeze | `aab unfreeze …` |
 | Replay an agent's history | `aab replay --instance nhi_…` |
 | Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |
