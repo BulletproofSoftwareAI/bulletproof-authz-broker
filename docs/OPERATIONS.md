@@ -161,6 +161,7 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 Not part of `install.sh` or the suite yet; it is wired into the installer under its
 own plan once a named agent runtime consumes it
 ([decision 0001](decisions/0001-adapters-and-federation.md)). To run it yourself:
+
 Run `bulletproof-markdown-for-agents` reachable from the adapter, with its
 injection envelope on and no hosts marked trusted (the adapter refuses
 unframed content). Set `web.converter_url` in policy; build the adapter with
@@ -193,9 +194,10 @@ Prefer DMARC results from your MTA, which use the organizational domain.
 
 ## Federation (Phase 3)
 
-Federation is built and inert until you pin a peer: with no `federation.peers`,
-discovery fetches nothing, reports are accepted only from this node, and only the
-classes in `federation.publish` get cards. Opening it in a deployment is a decision
+Federation is built and inert while `federation.peers` and `federation.publish` are
+empty, the default: its endpoints are mounted but have nothing to share, discovery
+fetches nothing, and the node accepts only its own reputation reports. Classes listed
+under `federation.publish` get signed cards served publicly, peers or not. Opening it in a deployment is a decision
 point ([decision 0001](decisions/0001-adapters-and-federation.md)). To federate two
 nodes:
 

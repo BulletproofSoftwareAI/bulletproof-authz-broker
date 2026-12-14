@@ -11,8 +11,8 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) records how the three
   non-A2A faces ship: the web adapter is wired into the installer later under its own
   plan, once a named consumer exists; the email adapter runs beside an organization's
-  MTA and is documented for standalone use only; federation is built, inert until a peer
-  is pinned, and a decision point before it is opened. The README and OPERATIONS say so.
+  MTA and is documented for standalone use only; federation is built, inert by default (no
+  peers, nothing published), and a decision point before it is opened. The README and OPERATIONS say so.
 
 ## 0.3.1 — 2026-12-13 — AgentXDR hold check; install.sh verifies the image signature
 
