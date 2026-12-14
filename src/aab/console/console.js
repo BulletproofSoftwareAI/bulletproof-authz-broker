@@ -115,7 +115,9 @@ const UNVERIFIED = "unverified:";
 const BINDING_REASON = "identity not bound to agent class";
 // The binding denials in which the identity was never tied to the class it named; a bound
 // identity denied only for its version is who it says it is.
-const UNBOUND_DETAILS = ["agent class is not enrolled in policy", "verified identity is not bound to this agent class", "agent card attests a different agent class", "agent_instance is bound to another identity"];
+const UNBOUND_DETAILS = ["agent class is not enrolled in policy", "verified identity is not bound to this agent class", "agent card attests a different agent class"];
+// A bound identity naming an instance another identity owns: the class is its own, the instance is not.
+const INSTANCE_OWNED_DETAIL = "agent_instance is bound to another identity";
 const unverifiedLabel = (n) => (n == null ? n : String(n).startsWith(UNVERIFIED) ? String(n) : UNVERIFIED + n);
 function attributable(d) {
   if ((d.kind || "decision") !== "decision") return true;
@@ -125,7 +127,9 @@ function attributable(d) {
 }
 const principal = (d) => {
   const p = d.principal || {};
-  return attributable(d) ? p : { ...p, agent_class: unverifiedLabel(p.agent_class), agent_instance: unverifiedLabel(p.agent_instance), verified: false };
+  if (!attributable(d)) return { ...p, agent_class: unverifiedLabel(p.agent_class), agent_instance: unverifiedLabel(p.agent_instance), verified: false };
+  if ((d.kind || "decision") === "decision" && d.reason === BINDING_REASON && d.detail === INSTANCE_OWNED_DETAIL) return { ...p, agent_instance: unverifiedLabel(p.agent_instance) };
+  return p;
 };
 function outcomeChip(d) {
   if (d.kind === "control") return chip("control", (d.action || {}).capability || "control");

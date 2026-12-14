@@ -146,7 +146,7 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 | Task | Command |
 | --- | --- |
 | Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
-| Free an instance name another agent took | `POST /v1/instances/release {"agent_instance": "…", "reason": "…"}` (operator); its next verified use owns it |
+| Free an instance name another agent took | `POST /v1/instances/release {"agent_instance": "…", "reason": "…", "owner": "<subject>"}` (operator); with `owner` the name goes to that identity, without it the next verified use owns it |
 | Unfreeze | `aab unfreeze …` |
 | Replay an agent's history | `aab replay --instance nhi_…` |
 | Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |

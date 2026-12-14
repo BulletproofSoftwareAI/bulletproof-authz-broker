@@ -90,6 +90,7 @@ class FreezeBody(_Body):
 class InstanceReleaseBody(_Body):
     agent_instance: str = Field(..., min_length=1, max_length=200)
     reason: str = Field("", max_length=500)
+    owner: Optional[str] = Field(None, min_length=1, max_length=512)  # identity subject to hand the name to
 
 
 class RedeemBody(_Body):
@@ -325,7 +326,7 @@ def create_app(
     @app.post("/v1/instances/release")
     def release_instance(body: InstanceReleaseBody, caller: PepCaller = Depends(role("operator"))) -> dict:
         """Free an instance name taken by the wrong agent; its next verified use owns it."""
-        return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=body.reason)
+        return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=body.reason, owner=body.owner)
 
     @app.post("/v1/freeze")
     def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:

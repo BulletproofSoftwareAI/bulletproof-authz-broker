@@ -67,11 +67,18 @@ def test_a_failed_binding_claims_nothing(tmp_path):
     plane = make_plane(tmp_path, base_policy(owner))
     assert plane.decide(stranger.request(), PEP)["reason"] == BINDING
     assert plane.decide(unenrolled.request(), PEP)["reason"] == BINDING
-    doc = base_policy(owner)
-    doc["agents"]["research-agent"]["versions"] = ["sha256:" + "a" * 64]
-    (tmp_path / "pinned").mkdir()
-    pinned = make_plane(tmp_path / "pinned", doc)
-    assert _detail(pinned, pinned.decide(owner.request(), PEP)) == "agent version is not pinned in policy"
+    assert plane.decide(owner.request(), PEP)["decision"] == "allow"
+
+
+def test_an_unpinned_version_claims_nothing(tmp_path):
+    from helpers import VERSION
+
+    owner = Agent("research-agent", instance="inst-v")
+    old_build = Agent("research-agent", instance="inst-v", version="sha256:" + "b" * 64)
+    doc = base_policy(owner, old_build)
+    doc["agents"]["research-agent"]["versions"] = [VERSION]
+    plane = make_plane(tmp_path, doc)
+    assert _detail(plane, plane.decide(old_build.request(), PEP)) == "agent version is not pinned in policy"
     assert plane.decide(owner.request(), PEP)["decision"] == "allow"
 
 
@@ -172,6 +179,11 @@ def test_squatter_denials_are_not_charged_to_the_owner(tmp_path):
     assert [r["decision"] for r in own] == ["allow"]
     filed = plane.ledger.replay(agent_instance="unverified:victim")
     assert len(filed) == 3 and all(r["principal"]["agent_class"] == "writer-agent" for r in filed)
+    # The class claim held: the squatter's class sees its own probing.
+    assert len([r for r in plane.ledger.replay(agent_class="writer-agent") if r["kind"] == "decision"]) == 3
+    from aab.attribution import attributed_principal
+    p = attributed_principal(filed[0])
+    assert (p["agent_class"], p["agent_instance"]) == ("writer-agent", "unverified:victim")
 
 
 def test_a_key_bound_by_name_cannot_act_as_another_class_by_card(tmp_path):
@@ -199,22 +211,82 @@ def test_a_key_bound_by_name_cannot_act_as_another_class_by_card(tmp_path):
 
 
 def test_racing_first_uses_pick_exactly_one_owner(tmp_path):
-    a1 = Agent("research-agent")
-    plane = make_plane(tmp_path, base_policy(a1))
-    owners = [instance_owner(f"did:key:z{i}") for i in range(16)]
+    """Sixteen keys of one class race for one name through decide: one wins."""
+    agents = [Agent("research-agent", instance="contested") for _ in range(16)]
+    plane = make_plane(tmp_path, base_policy(*agents))
     got: list[str] = []
-    start = threading.Barrier(len(owners))
+    start = threading.Barrier(len(agents))
 
-    def claim(o):
+    def go(a):
         start.wait()
-        got.append(plane.ledger.claim_instance("contested", o, "research-agent"))
+        got.append(plane.decide(a.request(), PEP)["decision"])
 
-    threads = [threading.Thread(target=claim, args=(o,)) for o in owners]
+    threads = [threading.Thread(target=go, args=(a,)) for a in agents]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert len(set(got)) == 1 and got[0] in owners
+    assert sorted(got) == ["allow"] + ["deny"] * 15
+
+
+def test_a_rotated_key_frees_its_names(tmp_path):
+    old = Agent("billing-agent", instance="billing-1")
+    new = Agent("billing-agent", instance="billing-1")
+    make_plane(tmp_path, base_policy(old)).decide(old.request(), PEP)
+    # The policy swaps the old key for the new one: the new key takes the name.
+    plane = make_plane(tmp_path, base_policy(new))
+    assert plane.decide(new.request(), PEP)["decision"] == "allow"
+    # And the upgrade rebuild agrees, judged by the current policy.
+    plane.ledger.close()
+    _forget_owners(tmp_path / "ledger.db")
+    stranger = Agent("billing-agent", instance="billing-1")
+    plane2 = make_plane(tmp_path, base_policy(new, stranger))
+    # The stranger asks first: the rebuild must already have handed the name to new.
+    assert _detail(plane2, plane2.decide(stranger.request(), PEP)) == INSTANCE_OWNED_DETAIL
+    assert plane2.decide(new.request(), PEP)["decision"] == "allow"
+
+
+def test_a_still_bound_owner_keeps_its_name(tmp_path):
+    a1, a2 = _two_keys_one_class()
+    plane = make_plane(tmp_path, base_policy(a1, a2))
+    plane.decide(a1.request(), PEP)
+    assert _detail(plane, plane.decide(a2.request(), PEP)) == INSTANCE_OWNED_DETAIL
+
+
+def test_release_can_hand_the_name_to_a_named_owner(tmp_path):
+    a1, a2 = _two_keys_one_class()  # a1 squats a2's intended name
+    plane = make_plane(tmp_path, base_policy(a1, a2))
+    plane.decide(a1.request(), PEP)
+    rec = plane.release_instance(actor="oncall", agent_instance="inst-x", owner=a2.did)
+    assert rec["target"] == {"agent_instance": "inst-x", "owner": a2.did}
+    assert _detail(plane, plane.decide(a1.request(), PEP)) == INSTANCE_OWNED_DETAIL  # cannot win it back
+    plane.ledger.close()
+    _forget_owners(tmp_path / "ledger.db")
+    plane2 = make_plane(tmp_path, base_policy(a1, a2))
+    assert _detail(plane2, plane2.decide(a1.request(), PEP)) == INSTANCE_OWNED_DETAIL
+    assert plane2.decide(a2.request(), PEP)["decision"] == "allow"
+
+
+def test_rebuilt_claims_keep_their_record_time(tmp_path):
+    a1, _ = _two_keys_one_class()
+    plane = make_plane(tmp_path, base_policy(a1))
+    ts = plane.ledger.get(plane.decide(a1.request(), PEP)["decision_id"])["ts"]
+    plane.ledger.close()
+    _forget_owners(tmp_path / "ledger.db")
+    plane2 = make_plane(tmp_path, base_policy(a1))
+    row = plane2.ledger._db.execute("SELECT claimed_at, scheme FROM instance_owners WHERE agent_instance='inst-x'").fetchone()
+    assert row == (ts, "did")
+
+
+def test_names_may_not_start_with_the_view_label():
+    from pydantic import ValidationError
+
+    for field in ("agent_class", "agent_instance"):
+        a = Agent("research-agent", instance="unverified:victim" if field == "agent_instance" else None)
+        if field == "agent_class":
+            a.agent_class = "unverified:research-agent"
+        with pytest.raises(ValidationError):
+            a.request()
 
 
 # --- policy: one identity binding, one class ---------------------------------

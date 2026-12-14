@@ -14,13 +14,15 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   AgentXDR's attribution could land on the wrong agent. The first decision whose identity
   verifies and binds ties the name to that identity's subject, across all classes; any
   other identity naming it gets a hard `identity not bound to agent class` deny with detail
-  `agent_instance is bound to another identity`, in observe mode too. That detail joins
-  the unattributable binding details, so these denials are filed under
-  `unverified:<name>`, never in the owner's history. Owners live in a new
-  `instance_owners` table in the ledger database (rows are never updated). An operator
-  frees a name taken by the wrong agent with `POST /v1/instances/release`, a signed
-  control record. On the first start after upgrading, or on a fresh database, the broker
-  rebuilds the table once from the ledger (claims and releases in order). Ownership is
+  `agent_instance is bound to another identity`, in observe mode too. Views file the
+  instance of those denials under `unverified:<name>`, never in the owner's history; the
+  class claim held, so the class keeps them. Owners live in a new `instance_owners` table
+  in the ledger database (rows are never updated in place). A key rotated out of policy
+  no longer holds its names (a card key keeps them while any card issuer is trusted). An
+  operator frees a name taken by the wrong agent with `POST /v1/instances/release`, a
+  signed control record, optionally naming the identity that gets it. On the first start
+  after upgrading, or on a fresh database, the broker rebuilds the table once from the
+  ledger (claims and releases in order, against the current policy). Ownership is
   first-come, so per-invocation ids should be unpredictable; the table grows by one row per
   distinct name and is not pruned. **Upgrade note:** a deployment where two keys share an
   instance name will see the later key denied; give each its own name.
@@ -31,16 +33,19 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   class is refused when it presents a card for another. **Upgrade note:** a policy with such
   a binding no longer loads; at start-up the node refuses to start, and `POST
   /v1/policy/reload` keeps the old policy and answers with the error.
+- Agent class and instance names in a request may no longer start with `unverified:`, the
+  label views use for claims that did not hold; a real agent so named would mix into
+  another agent's filing (422).
 
 ### Added
 
 - **`responder` role** for an automated responder such as AgentXDR, instead of a full
-  `operator` token. It may call `POST /v1/freeze`, and `POST /v1/unfreeze` only for a freeze
-  a responder placed on a target that was not already frozen: an operator's freeze stands until an operator
-  lifts it (403), including after the responder freezes the same target again. It reads
-  and decides nothing. Its freeze records carry `"role":
-  "responder"`; other control records keep their shape. A token that also holds `operator`
-  acts as an operator.
+  `operator` token. It may call `POST /v1/freeze`, and `POST /v1/unfreeze` only for a
+  freeze a responder placed on a target that was not already frozen: an operator's freeze
+  stands until an operator lifts it (403), even after a responder freezes the same target
+  again. It reads and decides nothing (`GET /v1/whoami` still answers it). Its freeze
+  records carry `"role": "responder"`; other control records keep their shape. A token
+  that also holds `operator` acts as an operator.
 
 ### Documentation
 

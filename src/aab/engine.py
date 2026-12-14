@@ -120,6 +120,8 @@ class _ChainEntry:
 RESPONDER_ROLE = "responder"
 #: Control record capability: an operator frees an instance name for a new first use.
 INSTANCE_RELEASE_CAP = "aab.instance.release"
+#: Scheme recorded for an owner an operator assigned on release.
+ASSIGNED_SCHEME = "assigned"
 
 
 def instance_owner(subject: str) -> str:
@@ -248,16 +250,23 @@ class ControlPlane:
 
         A decision whose identity verified and whose binding held claimed its
         instance name; the earliest such decision per name wins, as first use
-        would have. Runs at most once (a meta flag), before the node serves.
+        would have, unless its key is no longer bound in the current policy
+        (rotated out), when a later key takes it, as it would live. Releases are
+        replayed in order. Runs at most once (a meta flag), before the node
+        serves; ``claimed_at`` is the claiming record's time.
         """
         if self.ledger.instance_owners_backfilled():
             return
+        stale = self._stale_owner(self.policy)
         for rec in self.ledger.iter_all():
             if rec.get("kind") == "control":
                 if (rec.get("action") or {}).get("capability") == INSTANCE_RELEASE_CAP:
-                    inst = (rec.get("target") or {}).get("agent_instance")
+                    target = rec.get("target") or {}
+                    inst = target.get("agent_instance")
                     if inst:
                         self.ledger.release_instance(inst)
+                        if target.get("owner"):
+                            self.ledger.claim_instance(inst, target["owner"], ASSIGNED_SCHEME, "", at=rec.get("ts"))
                 continue
             if rec.get("kind") != "decision":
                 continue
@@ -265,9 +274,9 @@ class ControlPlane:
             ident = p.get("identity") or {}
             if ident.get("verified") is not True or rec.get("reason") == BINDING_REASON:
                 continue
-            inst, cls, subject = p.get("agent_instance"), p.get("agent_class"), ident.get("subject")
-            if inst and cls and subject:
-                self.ledger.claim_instance(inst, instance_owner(subject), cls)
+            inst, cls, subject, scheme = p.get("agent_instance"), p.get("agent_class"), ident.get("subject"), ident.get("scheme")
+            if inst and cls and subject and scheme:
+                self.ledger.claim_instance(inst, instance_owner(subject), scheme, cls, stale=stale, at=rec.get("ts"))
         self.ledger.mark_instance_owners_backfilled()
 
     # --- control actions ----------------------------------------------------
@@ -312,26 +321,51 @@ class ControlPlane:
             _apply_freeze(self.state, bucket, agent_instance or agent_class, marker, unfreeze=unfreeze, responder=responder)
         return rec
 
-    def release_instance(self, *, actor: str, agent_instance: str, reason: str = "") -> dict:
-        """Free an instance name, so its next verified, bound use owns it (operator only).
+    def release_instance(self, *, actor: str, agent_instance: str, reason: str = "", owner: Optional[str] = None) -> dict:
+        """Free an instance name taken by the wrong agent (operator only).
 
-        For a name taken by the wrong agent. The release is a signed control
-        record, so a rebuilt owner table honours it too.
+        With ``owner`` (an identity subject) the name goes straight to that
+        identity, so the squatter cannot win it back; without, its next
+        verified, bound use owns it. The release is a signed control record, so
+        a rebuilt owner table honours it too.
         """
+        target: dict[str, Any] = {"agent_instance": agent_instance}
+        if owner:
+            target["owner"] = owner
         with self._lock:
             rec = self.ledger.append(
                 "control",
                 {
                     "action": {"capability": INSTANCE_RELEASE_CAP, "verb": "release"},
                     "principal": {"agent_class": None, "agent_instance": agent_instance},
-                    "target": {"agent_instance": agent_instance},
+                    "target": target,
                     "human_actor": actor,
                     "reason": reason[:500],
                     "policy_version": self.policy.version,
                 },
             )
             self.ledger.release_instance(agent_instance)
+            if owner:
+                self.ledger.claim_instance(agent_instance, owner, ASSIGNED_SCHEME, "")
         return rec
+
+    @staticmethod
+    def _stale_owner(policy: Policy) -> Callable[[str, str], bool]:
+        """Is an instance owner no longer bound in ``policy`` (its key rotated out)?
+
+        A key bound by name is current while some class lists it. A card key
+        cannot be checked by name (it is bound through its issuer), so it stays
+        current while the policy trusts any card issuer: conservative, since a
+        rotated card key then needs an operator release.
+        """
+        has_issuers = any(b.startswith("card-issuer:") for a in policy.agents.values() for b in a.identities)
+
+        def stale(scheme: str, subject: str) -> bool:
+            if subject in policy.direct_bindings:
+                return False
+            return not (has_issuers and scheme in ("agent-card", ASSIGNED_SCHEME))
+
+        return stale
 
     def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
         return agent_instance in self.state.frozen_instances or agent_class in self.state.frozen_classes
@@ -631,7 +665,7 @@ class ControlPlane:
         # The claim is made here, before the intent, chain and authorize steps,
         # so a call those deny has still claimed its name (backfill agrees).
         owner = instance_owner(v.subject)
-        if self.ledger.claim_instance(req.principal.agent_instance, owner, req.principal.agent_class) != owner:
+        if self.ledger.claim_instance(req.principal.agent_instance, owner, v.scheme, req.principal.agent_class, stale=self._stale_owner(policy)) != owner:
             return Outcome("deny", REASONS["binding"], hard=True, detail=INSTANCE_OWNED_DETAIL)
         if self.is_frozen(req.principal.agent_class, req.principal.agent_instance):
             return Outcome("deny", REASONS["frozen"], hard=True)

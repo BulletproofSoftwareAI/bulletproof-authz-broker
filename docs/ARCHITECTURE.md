@@ -43,8 +43,13 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    the identity's subject in the ledger database's `instance_owners` table,
    and any other identity naming it, in any class, is denied (`agent_instance
    is bound to another identity`). Those denials name someone else's
-   instance, so views file them under `unverified:<name>` like other binding
-   failures. A frozen class or instance is denied here. Hard.
+   instance, so views file the instance under `unverified:<name>`; the class
+   claim held, so the class keeps them (a detector sees a bound key probing
+   other names). A key rotated out of policy no longer holds its names: the
+   next bound key to use one takes it. (A card key, bound through its issuer,
+   cannot be checked that way, so it keeps its names while any card issuer is
+   trusted; a release frees them.) Names may not start with `unverified:`.
+   A frozen class or instance is denied here. Hard.
 
    Policy load refuses one identity binding listed under two agent classes
    (`card-issuer:` bindings excepted, since each card attests one class), and
@@ -58,12 +63,15 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    uses it. Per-invocation instance ids should be unpredictable (a random
    UUID, say). An operator frees a name taken by the wrong agent with `POST
    /v1/instances/release` (a signed control record); its next verified use
-   owns it. The claim is made at this step, so a call later denied (intent,
+   owns it, or, with `owner` (an identity subject), it goes straight to that
+   identity so the squatter cannot take it back. The release does not check
+   that the name was ever used. The claim is made at this step, so a call later denied (intent,
    chain or grant) has still claimed its name. The table keeps one row per
    name ever used and is never pruned, so it grows with the number of distinct
    instance names. It is derived state, outside the signed chain: a ledger
    written before it existed, or copied to a fresh database, is read once at
-   start-up to rebuild it (claims and releases in ledger order).
+   start-up to rebuild it (claims and releases in ledger order, judged
+   against the current policy, each claim keeping its record's time).
 3. **Intent (email only).** A signed intent must be exactly the request, and
    its `jti` is spent once (see Email below). Hard.
 4. **Chain.** Each delegation link must be a recorded allow of a delegation
