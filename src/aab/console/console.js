@@ -177,6 +177,9 @@ async function call(method, path, opts = {}) {
     let data = {};
     try { data = await res.json(); } catch (_e) { /* not JSON */ }
     const msg = detailText(data.detail) || `The broker answered ${res.status}.`;
+    if (res.status === 403 && msg.startsWith("cross-site request refused")) {
+      throw new ApiError("cross-site", 403, "The broker refused this page's request as cross-site. If the console is behind a proxy, set AAB_CONSOLE_ORIGINS to this page's origin.");
+    }
     throw new ApiError(res.status === 403 ? "forbidden" : "http", res.status, msg, data.cli);
   }
   return opts.raw ? res : res.json();
@@ -1229,8 +1232,10 @@ async function signIn(token) {
   const btn = $("signin-btn");
   err.hidden = true; btn.disabled = true; btn.textContent = "Signing in…";
   SESSION.hold(token);
+  let recorded = false;
   try {
     const me = await call("POST", P.consoleSignin, { signingIn: true });
+    recorded = true;
     const roles = (me.roles || []).filter((r) => CAPS[r]);
     if (!roles.length) throw new ApiError("forbidden", 403, "no console role");
     ME = { name: me.name, roles, node_id: me.node_id || "", admin_writes: !!me.admin_writes };
@@ -1247,8 +1252,10 @@ async function signIn(token) {
     timers.push(setInterval(tickCountdowns, 1000));
     if (can("verify")) runVerify();
   } catch (e) {
+    if (recorded && e.kind !== "auth") recordSignout(SESSION.token(), "error");
     SESSION.end(); ME = null;
     showSignin(e.kind === "auth" ? "The broker did not accept this token."
+      : e.kind === "cross-site" ? e.message
       : e.kind === "forbidden" ? "This token belongs to an enforcement point or an automated responder. Sign in with an operator, approver or auditor token."
       : e.kind === "network" ? "Cannot reach the broker. Check that it is running." : e.message);
   } finally {
@@ -1361,6 +1368,8 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key === "Enter" && ev.target.id === "replay-input") { const v = ev.target.value.trim(); if (v) runReplay(v); }
 });
 window.addEventListener("hashchange", route);
+/* Closing or reloading the page ends the session: record it while the token is still known. */
+window.addEventListener("pagehide", () => { if (SESSION.signedIn()) recordSignout(SESSION.token(), "unload"); });
 
 showSignin();
 })();

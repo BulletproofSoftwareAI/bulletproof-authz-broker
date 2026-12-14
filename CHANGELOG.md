@@ -10,21 +10,28 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 - **Console activity is on the ledger.** `POST /v1/console/signin` (operator, approver or
   auditor) answers what `/v1/whoami` answers and records a signed `aab.console.signin` control
-  record; `POST /v1/console/signout` records `aab.console.signout` with its cause (`user` or
-  `idle`); every `GET /v1/ledger/export` records `aab.ledger.export` before the first byte, so
-  the export lists its own record. Machine roles (`pep`, `responder`, `attest_x509`) cannot sign
-  in to the console. Nothing is enforced from these records.
+  record; `POST /v1/console/signout` records `aab.console.signout` with its cause (`user`,
+  `idle`, `unload` when the page is closed or reloaded, or `error`); every `GET
+  /v1/ledger/export` records `aab.ledger.export` before the first byte, so the export lists its
+  own record. Machine roles (`pep`, `responder`, `attest_x509`) cannot sign in to the console.
+  Nothing is enforced from these records. So that a read-only token cannot flood the signed
+  ledger, a token's repeated sign-ins (or sign-outs) within 60 seconds are answered but recorded
+  once, and a token may export once every 10 seconds (429 otherwise).
 - **Idle sign-out.** The console signs out after `AAB_CONSOLE_IDLE_MINUTES` (default 15) without
-  a person's input; background polling does not keep it alive. `/v1/whoami` and the sign-in
-  answer carry `idle_timeout_s`.
+  a person's input; background polling does not keep it alive, and input that arrives after the
+  limit (after sleep, or in a frozen tab) ends the session instead of extending it. `/v1/whoami`
+  and the sign-in answer carry `idle_timeout_s`. Idle sign-out forgets the token in the browser;
+  it does not revoke it.
 - **Cross-site writes refused.** A state-changing request a browser marks as cross-site or
   same-site (`Sec-Fetch-Site`), or whose `Origin` does not match `Host` when that header is
-  absent, answers 403 before authentication. Requests with neither header (CLI, enforcement
+  absent, answers 403 before authentication. Origins are compared lower-cased and without the
+  scheme's default port. Requests with neither header (CLI, enforcement
   points, AgentXDR) pass. `AAB_CONSOLE_ORIGINS` lists exact extra origins for a console behind a
   proxy that rewrites `Host`. Defense in depth: the token is a header, so CSRF was already closed.
 - **Shared console kit.** `src/aab/console/kit.js` holds the token, idle sign-out, request
   sending and HTML escaping for this console and AgentXDR's, copied byte for byte and pinned by
-  hash in both repos' tests (`tests/test_console_kit.py`).
+  hash in both repos' tests (`tests/test_console_kit.py`), which also run its behaviour under
+  Node (`tests/js/kit_behaviour.js`: idle, sleep and wake, limits, requests, escaping).
 
 ### Changed
 

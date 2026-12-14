@@ -146,7 +146,9 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 Signing in, signing out (with its cause: the person, or the idle limit) and every ledger export are
 signed control records (`aab.console.signin`, `aab.console.signout`, `aab.ledger.export`) naming the
 token, so an auditor can see who used the console and who took a copy of the ledger. Nothing is
-enforced from them. Tokens holding only machine roles (`pep`, `responder`, `attest_x509`) cannot sign
+enforced from them. A token's repeated sign-ins or sign-outs within 60 seconds are recorded once,
+and each token may export once every 10 seconds. Idle sign-out forgets the token in the browser;
+it does not revoke it. Tokens holding only machine roles (`pep`, `responder`, `attest_x509`) cannot sign
 in to the console.
 
 A write that a browser marks as coming from another site (`Sec-Fetch-Site: cross-site` or

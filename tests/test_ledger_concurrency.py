@@ -134,7 +134,8 @@ def test_console_reads_in_parallel_with_decisions(tmp_path):
     plane = make_plane(tmp_path, base_policy(a))
     tokens = {"pep": ("gateway", ["pep"]), "op": ("oncall", ["operator"])}
     store = TokenStore([TokenEntry(n, hashlib.sha256(t.encode()).digest(), frozenset(r)) for t, (n, r) in tokens.items()])
-    client = TestClient(create_app(plane, store), raise_server_exceptions=False)
+    # No export spacing here: this test is about concurrency, not the per-token export limit.
+    client = TestClient(create_app(plane, store, export_min_interval_s=0), raise_server_exceptions=False)
     pep, op = {"Authorization": "Bearer pep"}, {"Authorization": "Bearer op"}
     decisions = 120
     reads = [

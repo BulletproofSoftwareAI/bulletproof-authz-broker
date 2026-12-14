@@ -194,3 +194,61 @@ def test_parse_origins_refuses_non_origins(value):
 def test_parse_origins():
     assert parse_origins(" http://a.example:8080 , https://b.example ") == frozenset({"http://a.example:8080", "https://b.example"})
     assert parse_origins(None) == frozenset()
+
+
+# --- review fixes: no flooding, normalized origins ------------------------------------
+
+
+def test_repeated_signins_are_coalesced_per_token(env):
+    # A read-only token cannot grow the signed ledger by signing in over and over.
+    c, plane = env["client"], env["plane"]
+    for _ in range(25):
+        assert c.post("/v1/console/signin", headers=H("aud")).status_code == 200
+    c.post("/v1/console/signin", headers=H("op"))
+    recs = _console_records(plane, "aab.console.signin")
+    assert sorted(r["human_actor"] for r in recs) == ["auditor", "oncall"]
+
+
+def test_repeated_signouts_are_coalesced_and_answer_the_first_record(env):
+    c, plane = env["client"], env["plane"]
+    first = c.post("/v1/console/signout", json={"cause": "user"}, headers=H("aud")).json()["recorded"]
+    for _ in range(10):
+        assert c.post("/v1/console/signout", json={"cause": "unload"}, headers=H("aud")).json()["recorded"] == first
+    assert len(_console_records(plane, "aab.console.signout")) == 1
+
+
+@pytest.mark.parametrize("cause", ["unload", "error"])
+def test_signout_accepts_page_and_error_causes(env, cause):
+    c, plane = env["client"], env["plane"]
+    assert c.post("/v1/console/signout", json={"cause": cause}, headers=H("op")).status_code == 200
+    assert _console_records(plane, "aab.console.signout")[0]["detail"] == {"cause": cause}
+
+
+def test_exports_are_spaced_per_token(env):
+    c, plane = env["client"], env["plane"]
+    assert c.get("/v1/ledger/export", headers=H("aud")).status_code == 200
+    r = c.get("/v1/ledger/export", headers=H("aud"))
+    assert r.status_code == 429
+    assert c.get("/v1/ledger/export", headers=H("op")).status_code == 200  # another token is not held back
+    assert len(_console_records(plane, "aab.ledger.export")) == 2
+
+
+@pytest.mark.parametrize(
+    "origin,host,refused",
+    [
+        ("https://x.example", "x.example:443", False),
+        ("http://x.example", "x.example:80", False),
+        ("HTTP://X.Example:8440", "x.example:8440", False),
+        ("https://x.example", "x.example:80", True),
+        ("http://[::1]:8440", "[::1]:8440", False),
+        ("http://[::1]:8440", "[::1]:8441", True),
+    ],
+)
+def test_origin_host_comparison_is_normalized(origin, host, refused):
+    assert (cross_site_refusal("POST", {"host": host, "origin": origin}, frozenset()) is not None) is refused
+
+
+def test_configured_origins_are_normalized():
+    allowed = parse_origins("HTTPS://Dash.Example:443")
+    assert allowed == frozenset({"https://dash.example"})
+    assert cross_site_refusal("POST", {"host": "other", "origin": "https://dash.example", "sec-fetch-site": "same-site"}, allowed) is None

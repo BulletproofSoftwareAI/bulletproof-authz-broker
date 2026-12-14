@@ -17,6 +17,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
@@ -72,6 +73,21 @@ CONSOLE_ROLES = ("approver", "auditor", "operator")
 #: Idle sign-out default for the console, in seconds (AAB_CONSOLE_IDLE_MINUTES overrides it).
 DEFAULT_CONSOLE_IDLE_S = 15 * 60
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_DEFAULT_PORTS = {"http": ":80", "https": ":443"}
+#: One sign-in or sign-out record per token per this many seconds; repeats within it are answered
+#: but not recorded again, so a read-only token cannot flood the signed ledger.
+CONSOLE_RECORD_COALESCE_S = 60.0
+#: One ledger export per token per this many seconds (each export is recorded).
+EXPORT_MIN_INTERVAL_S = 10.0
+
+
+def normalize_origin(scheme: str, netloc: str) -> str:
+    """``scheme://host[:port]`` lower-cased, with the scheme's default port dropped."""
+    scheme, netloc = scheme.lower(), netloc.lower()
+    default = _DEFAULT_PORTS.get(scheme)
+    if default and netloc.endswith(default):
+        netloc = netloc[: -len(default)]
+    return f"{scheme}://{netloc}"
 
 
 def cross_site_refusal(method: str, headers, allowed_origins: frozenset[str]) -> Optional[str]:
@@ -88,19 +104,28 @@ def cross_site_refusal(method: str, headers, allowed_origins: frozenset[str]) ->
     if method.upper() in _SAFE_METHODS:
         return None
     origin = headers.get("origin")
-    if origin is not None and origin in allowed_origins:
-        return None
+    parts = None
+    if origin is not None:
+        try:
+            parts = urlsplit(origin)
+        except ValueError:
+            return f"{CROSS_SITE_REFUSED} (Origin)"
+        if parts.scheme in ("http", "https") and parts.netloc and not parts.path and normalize_origin(parts.scheme, parts.netloc) in allowed_origins:
+            return None
     site = headers.get("sec-fetch-site")
     if site is not None:
         return None if site in ("same-origin", "none") else f"{CROSS_SITE_REFUSED} (Sec-Fetch-Site: {site[:20]})"
     if origin is None:
         return None
-    try:
-        parts = urlsplit(origin)
-    except ValueError:
-        return f"{CROSS_SITE_REFUSED} (Origin)"
-    host = (headers.get("host") or "").lower()
-    if parts.scheme in ("http", "https") and parts.netloc and parts.netloc.lower() == host and not parts.path:
+    host = headers.get("host") or ""
+    if (
+        parts is not None
+        and parts.scheme in ("http", "https")
+        and parts.netloc
+        and not parts.path
+        and host
+        and normalize_origin(parts.scheme, parts.netloc) == normalize_origin(parts.scheme, host)
+    ):
         return None
     return f"{CROSS_SITE_REFUSED} (Origin)"
 
@@ -115,7 +140,7 @@ def parse_origins(value: Optional[str]) -> frozenset[str]:
         parts = urlsplit(item)
         if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query or parts.fragment:
             raise ValueError(f"not an origin (scheme://host[:port]): {item!r}")
-        out.add(f"{parts.scheme}://{parts.netloc}")
+        out.add(normalize_origin(parts.scheme, parts.netloc))
     return frozenset(out)
 
 
@@ -172,7 +197,9 @@ class RedeemBody(_Body):
 
 
 class SignoutBody(_Body):
-    cause: Literal["user", "idle"] = "user"
+    #: user: signed out; idle: the idle limit passed; unload: the page was closed or reloaded;
+    #: error: the console could not load after signing in.
+    cause: Literal["user", "idle", "unload", "error"] = "user"
 
 
 class NoteBody(_Body):
@@ -240,6 +267,7 @@ def create_app(
     console_dir: Optional[str | os.PathLike] = None,
     console_idle_s: int = DEFAULT_CONSOLE_IDLE_S,
     console_origins: frozenset[str] = frozenset(),
+    export_min_interval_s: float = EXPORT_MIN_INTERVAL_S,
 ) -> FastAPI:
     app = FastAPI(
         title="Agent Authorization Broker",
@@ -254,6 +282,18 @@ def create_app(
     app.state.admin_writes = admin_writes
     app.state.console_idle_s = console_idle_s
     app.state.console_origins = frozenset(console_origins)
+    console_last: dict[tuple[str, str], tuple[float, str]] = {}
+    console_last_lock = threading.Lock()
+
+    def recent_console_record(name: str, kind: str, window_s: float) -> Optional[str]:
+        """The id of this token's last ``kind`` record if it is under ``window_s`` old."""
+        with console_last_lock:
+            hit = console_last.get((name, kind))
+        return hit[1] if hit and time.monotonic() - hit[0] < window_s else None
+
+    def note_console_record(name: str, kind: str, record_id: str) -> None:
+        with console_last_lock:
+            console_last[(name, kind)] = (time.monotonic(), record_id)
     console_root = Path(console_dir) if console_dir else DEFAULT_CONSOLE_DIR
     policy_write_lock = threading.Lock()
 
@@ -492,15 +532,21 @@ def create_app(
     @app.post("/v1/console/signin")
     def console_signin(caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
         """The console's sign-in: who this token is, recorded as a signed control record."""
-        plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")
+        if recent_console_record(caller.name, "signin", CONSOLE_RECORD_COALESCE_S) is None:
+            rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")
+            note_console_record(caller.name, "signin", rec["decision_id"])
         return whoami(caller)
 
     @app.post("/v1/console/signout")
     def console_signout(body: SignoutBody = SignoutBody(), caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
         """The console's sign-out (by the person, or after the idle limit), recorded."""
+        earlier = recent_console_record(caller.name, "signout", CONSOLE_RECORD_COALESCE_S)
+        if earlier is not None:
+            return {"recorded": earlier}
         rec = plane.record_console_event(
             actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNOUT_CAP, verb="signout", detail={"cause": body.cause}
         )
+        note_console_record(caller.name, "signout", rec["decision_id"])
         return {"recorded": rec["decision_id"]}
 
     @app.get("/v1/policy")
@@ -533,8 +579,11 @@ def create_app(
 
     @app.get("/v1/ledger/export")
     def ledger_export(caller: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
+        if export_min_interval_s > 0 and recent_console_record(caller.name, "export", export_min_interval_s) is not None:
+            raise HTTPException(429, "one ledger export every few seconds per token; try again shortly")
         # Recorded before the first byte goes out, so the export lists its own record.
-        plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")
+        rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")
+        note_console_record(caller.name, "export", rec["decision_id"])
         def lines():
             for rec in plane.ledger.iter_all():
                 yield json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n"
