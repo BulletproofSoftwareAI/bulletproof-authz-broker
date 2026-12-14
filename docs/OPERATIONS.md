@@ -67,6 +67,8 @@ PDP:
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
 | `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/check` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
 | `AAB_ADMIN_WRITES=1` | Let operators enroll agents and apply proposed grants over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead |
+| `AAB_CONSOLE_IDLE_MINUTES` | Minutes without a person's input (pointer, key, wheel, touch) before the console signs out and records why; background polling does not count. Default 15, 0 turns it off, at most 1440 |
+| `AAB_CONSOLE_ORIGINS` | Comma-separated exact origins (`scheme://host[:port]`) allowed to send writes when a proxy in front of the broker rewrites `Host`, for a console embedded behind another front end. Empty by default; same-origin use needs nothing |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
 
 ### AgentXDR hold check
@@ -140,6 +142,17 @@ reloading the page signs you out.
 
 Give each person their own `operator` or `approver` token: the ledger records the token's name as
 the human actor. Tokens are still created on the node (`aab token create`), never in the console.
+
+Signing in, signing out (with its cause: the person, or the idle limit) and every ledger export are
+signed control records (`aab.console.signin`, `aab.console.signout`, `aab.ledger.export`) naming the
+token, so an auditor can see who used the console and who took a copy of the ledger. Nothing is
+enforced from them. Tokens holding only machine roles (`pep`, `responder`, `attest_x509`) cannot sign
+in to the console.
+
+A write that a browser marks as coming from another site (`Sec-Fetch-Site: cross-site` or
+`same-site`), or, from a browser without that header, whose `Origin` is not this host, is refused
+with 403 before the token is checked. Requests that carry neither header (the `aab` CLI,
+enforcement points, AgentXDR) are not affected.
 
 ## Day-2
 

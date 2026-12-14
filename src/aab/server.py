@@ -19,7 +19,8 @@ import re
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Literal, Optional
+from urllib.parse import urlsplit
 
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -34,7 +35,7 @@ from .auth import ROLES, TokenStore
 from .broker import BrokerError, CredentialBroker, backend_from_env
 from .crypto import SigningKey
 from .detection import advisor_from_env
-from .engine import ControlPlane, PepCaller
+from .engine import CONSOLE_SIGNIN_CAP, CONSOLE_SIGNOUT_CAP, LEDGER_EXPORT_CAP, ControlPlane, PepCaller
 from .ids import reference_id
 from .ledger import Ledger, now_iso
 from .logsafe import get_logger, lg
@@ -65,6 +66,67 @@ _CONSOLE_TYPES = {
     "woff2": "font/woff2",
 }
 WRITES_DISABLED = "admin writes are disabled on this node"
+CROSS_SITE_REFUSED = "cross-site request refused"
+#: Roles that may sign in to the console (machine roles such as pep or responder may not).
+CONSOLE_ROLES = ("approver", "auditor", "operator")
+#: Idle sign-out default for the console, in seconds (AAB_CONSOLE_IDLE_MINUTES overrides it).
+DEFAULT_CONSOLE_IDLE_S = 15 * 60
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def cross_site_refusal(method: str, headers, allowed_origins: frozenset[str]) -> Optional[str]:
+    """Why a state-changing request looks cross-site, or None to let it through.
+
+    Defense in depth: the API takes its token from the Authorization header, which a cross-site
+    form cannot set, so CSRF is already closed. This also refuses a write a browser marks as
+    coming from another site (Sec-Fetch-Site), and, for browsers that do not send that header,
+    one whose Origin is not this host. A request with neither header did not come from a web page
+    (the aab CLI, an enforcement point, AgentXDR) and passes. ``allowed_origins`` are exact
+    origins an operator configured (AAB_CONSOLE_ORIGINS), for a console embedded behind a proxy
+    that rewrites Host; nothing in the request can add to them.
+    """
+    if method.upper() in _SAFE_METHODS:
+        return None
+    origin = headers.get("origin")
+    if origin is not None and origin in allowed_origins:
+        return None
+    site = headers.get("sec-fetch-site")
+    if site is not None:
+        return None if site in ("same-origin", "none") else f"{CROSS_SITE_REFUSED} (Sec-Fetch-Site: {site[:20]})"
+    if origin is None:
+        return None
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return f"{CROSS_SITE_REFUSED} (Origin)"
+    host = (headers.get("host") or "").lower()
+    if parts.scheme in ("http", "https") and parts.netloc and parts.netloc.lower() == host and not parts.path:
+        return None
+    return f"{CROSS_SITE_REFUSED} (Origin)"
+
+
+def parse_origins(value: Optional[str]) -> frozenset[str]:
+    """AAB_CONSOLE_ORIGINS: comma-separated exact origins (scheme://host[:port]), no paths."""
+    out = set()
+    for item in (value or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        parts = urlsplit(item)
+        if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query or parts.fragment:
+            raise ValueError(f"not an origin (scheme://host[:port]): {item!r}")
+        out.add(f"{parts.scheme}://{parts.netloc}")
+    return frozenset(out)
+
+
+def parse_idle_minutes(value: Optional[str]) -> int:
+    """AAB_CONSOLE_IDLE_MINUTES: whole minutes, 0 turns idle sign-out off, at most 24 hours."""
+    if value is None or value.strip() == "":
+        return DEFAULT_CONSOLE_IDLE_S
+    minutes = int(value)
+    if not 0 <= minutes <= 1440:
+        raise ValueError("AAB_CONSOLE_IDLE_MINUTES must be 0 to 1440")
+    return minutes * 60
 
 
 class WritesDisabled(Exception):
@@ -107,6 +169,10 @@ class InstanceReleaseBody(_Body):
 class RedeemBody(_Body):
     decision_id: str = Field(..., max_length=100)
     credential_id: str = Field(..., max_length=100)
+
+
+class SignoutBody(_Body):
+    cause: Literal["user", "idle"] = "user"
 
 
 class NoteBody(_Body):
@@ -172,6 +238,8 @@ def create_app(
     *,
     admin_writes: bool = False,
     console_dir: Optional[str | os.PathLike] = None,
+    console_idle_s: int = DEFAULT_CONSOLE_IDLE_S,
+    console_origins: frozenset[str] = frozenset(),
 ) -> FastAPI:
     app = FastAPI(
         title="Agent Authorization Broker",
@@ -184,6 +252,8 @@ def create_app(
     app.state.tokens = tokens
     app.state.token_last_used = {}
     app.state.admin_writes = admin_writes
+    app.state.console_idle_s = console_idle_s
+    app.state.console_origins = frozenset(console_origins)
     console_root = Path(console_dir) if console_dir else DEFAULT_CONSOLE_DIR
     policy_write_lock = threading.Lock()
 
@@ -194,6 +264,13 @@ def create_app(
             for e in exc.errors()[:20]
         ]
         return JSONResponse(status_code=422, content={"detail": errors})
+
+    @app.middleware("http")
+    async def _refuse_cross_site_writes(request: Request, call_next):
+        why = cross_site_refusal(request.method, request.headers, app.state.console_origins)
+        if why is not None:
+            return JSONResponse(status_code=403, content={"detail": why})
+        return await call_next(request)
 
     @app.exception_handler(WritesDisabled)
     async def _writes_disabled(_req: Request, exc: WritesDisabled) -> JSONResponse:
@@ -404,7 +481,27 @@ def create_app(
 
     @app.get("/v1/whoami")
     def whoami(caller: PepCaller = Depends(role(*sorted(ROLES)))) -> dict:
-        return {"name": caller.name, "roles": sorted(caller.roles), "node_id": plane.node_id, "admin_writes": app.state.admin_writes}
+        return {
+            "name": caller.name,
+            "roles": sorted(caller.roles),
+            "node_id": plane.node_id,
+            "admin_writes": app.state.admin_writes,
+            "idle_timeout_s": app.state.console_idle_s,
+        }
+
+    @app.post("/v1/console/signin")
+    def console_signin(caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
+        """The console's sign-in: who this token is, recorded as a signed control record."""
+        plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")
+        return whoami(caller)
+
+    @app.post("/v1/console/signout")
+    def console_signout(body: SignoutBody = SignoutBody(), caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
+        """The console's sign-out (by the person, or after the idle limit), recorded."""
+        rec = plane.record_console_event(
+            actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNOUT_CAP, verb="signout", detail={"cause": body.cause}
+        )
+        return {"recorded": rec["decision_id"]}
 
     @app.get("/v1/policy")
     def policy_read(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
@@ -435,7 +532,9 @@ def create_app(
         return views.tokens_view(tokens.entries, app.state.token_last_used)
 
     @app.get("/v1/ledger/export")
-    def ledger_export(_c: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
+    def ledger_export(caller: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
+        # Recorded before the first byte goes out, so the export lists its own record.
+        plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")
         def lines():
             for rec in plane.ledger.iter_all():
                 yield json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n"
@@ -555,4 +654,6 @@ def app_from_env() -> FastAPI:
         extra_routers=(federation_router(plane),),
         admin_writes=os.environ.get("AAB_ADMIN_WRITES") == "1",
         console_dir=os.environ.get("AAB_CONSOLE_DIR") or None,
+        console_idle_s=parse_idle_minutes(os.environ.get("AAB_CONSOLE_IDLE_MINUTES")),
+        console_origins=parse_origins(os.environ.get("AAB_CONSOLE_ORIGINS")),
     )

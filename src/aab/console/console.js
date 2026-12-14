@@ -1,10 +1,11 @@
 /* Authz Broker Console.
  *
  * A static, dependency-free client for the broker's own HTTP API, served by the broker at /console under
- * a strict CSP (no inline script or style, no other host). The API token lives in one variable in this
- * closure: never in localStorage, sessionStorage or a cookie, so reloading the page signs you out and
- * there is no ambient credential for a cross-site request to ride on. Every string from the server is
- * escaped before it is put into HTML.
+ * a strict CSP (no inline script or style, no other host). The API token, idle sign-out, sending a
+ * request and HTML escaping come from the shared console kit (kit.js, loaded first): the token lives in
+ * one variable in the kit's closure, never in localStorage, sessionStorage or a cookie, so reloading the
+ * page signs you out and there is no ambient credential for a cross-site request to ride on. Every
+ * string from the server is escaped before it is put into HTML.
  */
 (() => {
 "use strict";
@@ -12,7 +13,8 @@
 /* ---------- API paths (every endpoint this console calls) ---------- */
 const P = {
   health: "/health",
-  whoami: "/v1/whoami",
+  consoleSignin: "/v1/console/signin",
+  consoleSignout: "/v1/console/signout",
   policy: "/v1/policy",
   stats: "/v1/stats",
   spend: "/v1/spend",
@@ -54,7 +56,8 @@ const HARD_ORDER = ["identity", "binding", "frozen", "chain", "intent", "replay"
 const GRANT_ORDER = ["capability", "classification", "reach", "time", "spend", "delegation", "reputation", "provenance"];
 
 /* ---------- session (memory only) ---------- */
-let TOKEN = null;
+const KIT = window.BulletproofConsoleKit;
+const SESSION = KIT.createSession({ onIdle: idleSignOut });
 let ME = null;
 
 const CAPS = {
@@ -90,7 +93,7 @@ let S = freshState();
 let timers = [];
 
 /* ---------- helpers ---------- */
-const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const esc = KIT.esc;
 const short = (s, a = 14, b = 5) => { s = String(s ?? ""); return s.length > a + b + 1 ? s.slice(0, a) + "…" + s.slice(-b) : s; };
 const fmt = (n) => (typeof n === "number" ? n.toLocaleString("en-US") : esc(n ?? "—"));
 const CHIP_CLASSES = new Set(["allow", "deny", "escalate", "observe", "enforce", "frozen", "control", "plain"]);
@@ -158,16 +161,9 @@ class ApiError extends Error {
   constructor(kind, status, message, cli) { super(message); this.kind = kind; this.status = status; this.cli = cli || null; }
 }
 async function call(method, path, opts = {}) {
-  const url = path + (opts.query ? "?" + new URLSearchParams(opts.query).toString() : "");
-  const headers = { Accept: opts.raw ? "*/*" : "application/json" };
-  if (TOKEN) headers.Authorization = "Bearer " + TOKEN;
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   let res;
   try {
-    res = await fetch(url, {
-      method, headers, body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      cache: "no-store", credentials: "omit", redirect: "error"
-    });
+    res = await KIT.send(method, path, { token: SESSION.token(), query: opts.query, body: opts.body, accept: opts.raw ? "*/*" : "application/json" });
   } catch (_e) {
     setOffline(true);
     throw new ApiError("network", 0, "Cannot reach the broker.");
@@ -1232,16 +1228,13 @@ async function signIn(token) {
   const err = $("signin-error");
   const btn = $("signin-btn");
   err.hidden = true; btn.disabled = true; btn.textContent = "Signing in…";
-  TOKEN = token;
+  SESSION.hold(token);
   try {
-    const me = await call("GET", P.whoami, { signingIn: true });
+    const me = await call("POST", P.consoleSignin, { signingIn: true });
     const roles = (me.roles || []).filter((r) => CAPS[r]);
-    if (!roles.length) {
-      TOKEN = null;
-      showSignin("This token belongs to an enforcement point. Sign in with an operator, approver or auditor token.");
-      return;
-    }
+    if (!roles.length) throw new ApiError("forbidden", 403, "no console role");
     ME = { name: me.name, roles, node_id: me.node_id || "", admin_writes: !!me.admin_writes };
+    SESSION.start(me.idle_timeout_s);
     S = freshState();
     $("signin").hidden = true; $("app").hidden = false;
     await L.health();
@@ -1254,8 +1247,10 @@ async function signIn(token) {
     timers.push(setInterval(tickCountdowns, 1000));
     if (can("verify")) runVerify();
   } catch (e) {
-    TOKEN = null; ME = null;
-    showSignin(e.kind === "auth" ? "The broker did not accept this token." : e.kind === "network" ? "Cannot reach the broker. Check that it is running." : e.message);
+    SESSION.end(); ME = null;
+    showSignin(e.kind === "auth" ? "The broker did not accept this token."
+      : e.kind === "forbidden" ? "This token belongs to an enforcement point or an automated responder. Sign in with an operator, approver or auditor token."
+      : e.kind === "network" ? "Cannot reach the broker. Check that it is running." : e.message);
   } finally {
     btn.disabled = false; btn.textContent = "Sign in";
   }
@@ -1267,8 +1262,18 @@ function showSignin(msg) {
   $("token-input").value = "";
   $("token-input").focus();
 }
-function signOut(msg) {
-  TOKEN = null; ME = null;
+/* Record the sign-out at the broker (best effort: the page is leaving either way). */
+function recordSignout(token, cause) {
+  if (!token) return;
+  KIT.send("POST", P.consoleSignout, { token, body: { cause }, keepalive: true }).catch(() => {});
+}
+function idleSignOut(token) {
+  recordSignout(token, "idle");
+  signOut("You were signed out after a period without activity. Sign in again.");
+}
+function signOut(msg, cause) {
+  if (cause) recordSignout(SESSION.token(), cause);
+  SESSION.end(); ME = null;
   timers.forEach(clearInterval); timers = [];
   S = freshState();
   $("view").innerHTML = ""; $("nav").innerHTML = ""; $("nodebar").innerHTML = "";
@@ -1292,7 +1297,7 @@ document.addEventListener("click", (ev) => {
   if (!t || !ME) return;
   const ds = t.dataset;
   if (t.classList.contains("scrim") || (t.tagName === "BUTTON" && ds.close !== undefined)) { closeOverlay(); return; }
-  if (t.id === "signout-btn") { signOut("You signed out."); return; }
+  if (t.id === "signout-btn") { signOut("You signed out.", "user"); return; }
   if (ds.go) {
     if (ds.class) S.selectedClass = ds.class;
     if (ds.outcome) S.filters = { outcome: ds.outcome, surface: "all", cls: "all" };

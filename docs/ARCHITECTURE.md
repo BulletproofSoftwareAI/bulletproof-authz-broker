@@ -269,6 +269,7 @@ Public: `GET /health`, `GET /.well-known/aab-node.json`, `POST /v1/decisions/ver
 | Role | Endpoints |
 | --- | --- |
 | any role | `GET /v1/whoami` |
+| `operator`, `approver`, `auditor` | `POST /v1/console/signin`, `POST /v1/console/signout` (signed `aab.console.*` control records) |
 | `pep` | `POST /v1/decide`, `/v1/credentials/redeem`, `/v1/observations`, `/v1/outages`; `GET /v1/federation/reputation`, `/v1/federation/directory` |
 | `attest_x509` | (with `pep`) may present X.509-SVIDs it verified over mTLS |
 | `operator` | freeze/unfreeze, `POST /v1/instances/release`, `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents` and `POST /v1/policy/propose/apply` |
@@ -278,7 +279,7 @@ Public: `GET /health`, `GET /.well-known/aab-node.json`, `POST /v1/decisions/ver
 
 The console is static files served at `/console` (no token needed to load them; every data call
 it makes carries the signed-in token). Its responses carry a `default-src 'self'` CSP with no
-inline script or style. The admin writes edit the policy file, so they are off by default: with
+inline script or style. Writes a browser marks as cross-site (`Sec-Fetch-Site`, or `Origin` against `Host`) are refused before authentication. The admin writes edit the policy file, so they are off by default: with
 them off, the file can stay read-only to the service and changes go through the CLI. When on,
 each write validates the new policy, replaces the file atomically, activates it (a control
 record names the caller), and restores the previous file if activation fails.

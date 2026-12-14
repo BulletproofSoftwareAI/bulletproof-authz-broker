@@ -162,4 +162,6 @@ def test_console_reads_in_parallel_with_decisions(tmp_path):
 
     assert codes.count(200) == len(codes), {c: codes.count(c) for c in set(codes)}
     v = plane.ledger.verify()
-    assert v["ok"] and v["count"] == decisions + 1, v  # + the policy activation record
+    exports = sum(1 for i in range(decisions * 3) if reads[i % len(reads)] == "/v1/ledger/export")
+    # + the policy activation record, + one signed record per export (who took a copy of the ledger)
+    assert v["ok"] and v["count"] == decisions + 1 + exports, v
