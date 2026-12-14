@@ -11,8 +11,8 @@ One control plane, adapters in front of it:
 - **Control plane (PDP)** — decision, delegation intersection, credential broker, signed ledger. *(Phase 0)*
 - **A2A adapter** — `bulletproof-a2a-gateway`, refactored to call the control plane. *(Phase 0)*
 - **Web adapter** — governs actions on fetched content; uses `bulletproof-markdown-for-agents` to defang ingest. *(Phase 1)*
-- **Email adapter** — fronts and governs inbound/outbound mail; takes the human off the security boundary. *(Phase 2)*
-- **Federation** — independent operators each run a node and interoperate under a shared trust fabric. *(Phase 3)*
+- **Email adapter** — fronts and governs inbound/outbound mail; takes the human off the security boundary. Runs beside an organization's mail server, never in the suite. *(Phase 2)*
+- **Federation** — independent operators each run a node and interoperate under a shared trust fabric. Built, inert by default, and a decision point before it is opened. *(Phase 3)*
 
 The gateway and the markdown converter are **unified under** the control plane, not merged into it: the gateway's decision logic is extracted into the PDP; the converter stays a standalone dependency.
 
@@ -38,6 +38,14 @@ All four phases are implemented in this repository:
 | 1 | Web adapter: authorized, SSRF-checked ingest through `bulletproof-markdown-for-agents`; content-derived actions decided on policy alone | `src/aab/pep/web.py` |
 | 2 | Email adapter: sender authentication, signed typed intents with store-and-forward anti-replay, legacy triage, governed outbound | `src/aab/mail.py`, `src/aab/pep/email.py` |
 | 3 | Federation: published cards, portable decisions, local enforcement under peer ceilings, discovery with quarantine, reputation, cross-node evidence | `src/aab/federation.py`, `src/aab/peers.py` |
+
+What a deployment gets is narrower than what is built. `install.sh` deploys the control
+plane; the suite deploys it with the A2A gateway. The web adapter is wired into the installer later,
+under its own plan, once a named agent runtime will read the web through it. The email
+adapter runs beside an organization's mail server (MTA), which the suite does not ship,
+so it is documented for standalone use only. Federation is inert while no peers are pinned and
+nothing is published (the default), and opening it is a separate decision. See
+[decision 0001](docs/decisions/0001-adapters-and-federation.md).
 
 ## Install
 
