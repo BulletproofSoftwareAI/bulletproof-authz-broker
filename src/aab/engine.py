@@ -35,7 +35,14 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from .attribution import CARD_CLASS_DETAIL, NOT_BOUND_DETAIL, NOT_ENROLLED_DETAIL, attributed_principal
+from .attribution import (
+    BINDING_REASON,
+    CARD_CLASS_DETAIL,
+    INSTANCE_OWNED_DETAIL,
+    NOT_BOUND_DETAIL,
+    NOT_ENROLLED_DETAIL,
+    attributed_principal,
+)
 from .broker import CredentialBroker
 from .canonical import digest, without
 from .crypto import SigningKey
@@ -109,10 +116,50 @@ class _ChainEntry:
     grant: Grant
 
 
+#: The responder role (auth.ROLES): freeze, and lift only its own freezes.
+RESPONDER_ROLE = "responder"
+#: Control record capability: an operator frees an instance name for a new first use.
+INSTANCE_RELEASE_CAP = "aab.instance.release"
+#: Scheme recorded for an owner an operator assigned on release.
+ASSIGNED_SCHEME = "assigned"
+
+
+def instance_owner(subject: str) -> str:
+    """The owner an instance name is bound to: the verified identity's subject.
+
+    The subject alone, not the scheme: a key presented as a ``did`` and inside
+    an agent card is the same key, so it keeps its own names under either.
+    """
+    return subject
+
+
+def _apply_freeze(st: "EngineState", bucket: set, key: str, marker: tuple[str, str], *, unfreeze: bool, responder: bool) -> None:
+    """One freeze or unfreeze, live or replayed from the ledger (same rule both ways).
+
+    A responder's freeze marks the target as a responder's only when the target
+    was not already frozen by someone else: re-freezing an operator's freeze
+    must not hand it to the responder to lift. An operator's freeze or any
+    unfreeze clears the mark.
+    """
+    if unfreeze:
+        bucket.discard(key)
+        st.responder_frozen.discard(marker)
+        return
+    if responder:
+        if key not in bucket:
+            st.responder_frozen.add(marker)
+    else:
+        st.responder_frozen.discard(marker)
+    bucket.add(key)
+
+
 @dataclass
 class EngineState:
     frozen_instances: set[str] = field(default_factory=set)
     frozen_classes: set[str] = field(default_factory=set)
+    # Freezes a responder-only token placed on a target nobody else had frozen,
+    # ("agent_class" | "agent_instance", name). Only these may a responder lift.
+    responder_frozen: set[tuple[str, str]] = field(default_factory=set)
     spend: dict[tuple[str, str, str], Decimal] = field(default_factory=dict)
 
 
@@ -187,7 +234,8 @@ class ControlPlane:
                 inst, cls = target.get("agent_instance"), target.get("agent_class")
                 bucket, key = (st.frozen_instances, inst) if inst else (st.frozen_classes, cls)
                 if key:
-                    (bucket.add if cap == "aab.freeze" else bucket.discard)(key)
+                    marker = ("agent_instance", inst) if inst else ("agent_class", cls)
+                    _apply_freeze(st, bucket, key, marker, unfreeze=cap != "aab.freeze", responder=rec.get("role") == RESPONDER_ROLE)
         for subject, currency, day, month, amount in self.ledger.spend_rows():
             a = Decimal(amount)
             for pk in (f"day:{day}", f"month:{month}", "total"):
@@ -195,29 +243,140 @@ class ControlPlane:
                 st.spend[k] = st.spend.get(k, Decimal(0)) + a
         with self._lock:
             self.state = st
+        self._backfill_instance_owners()
+
+    def _backfill_instance_owners(self) -> None:
+        """Once per ledger: seed instance owners from decisions made before they existed.
+
+        A decision whose identity verified and whose binding held claimed its
+        instance name; the earliest such decision per name wins, as first use
+        would have, unless its key is no longer bound in the current policy
+        (rotated out), when a later key takes it, as it would live. Releases are
+        replayed in order. Runs at most once (a meta flag), before the node
+        serves; ``claimed_at`` is the claiming record's time.
+        """
+        if self.ledger.instance_owners_backfilled():
+            return
+        stale = self._stale_owner(self.policy)
+        for rec in self.ledger.iter_all():
+            if rec.get("kind") == "control":
+                if (rec.get("action") or {}).get("capability") == INSTANCE_RELEASE_CAP:
+                    target = rec.get("target") or {}
+                    inst = target.get("agent_instance")
+                    if inst:
+                        self.ledger.release_instance(inst)
+                        if target.get("owner"):
+                            self.ledger.claim_instance(inst, target["owner"], ASSIGNED_SCHEME, "", at=rec.get("ts"))
+                continue
+            if rec.get("kind") != "decision":
+                continue
+            p = rec.get("principal") or {}
+            ident = p.get("identity") or {}
+            if ident.get("verified") is not True or rec.get("reason") == BINDING_REASON:
+                continue
+            inst, cls, subject, scheme = p.get("agent_instance"), p.get("agent_class"), ident.get("subject"), ident.get("scheme")
+            if inst and cls and subject and scheme:
+                self.ledger.claim_instance(inst, instance_owner(subject), scheme, cls, stale=stale, at=rec.get("ts"))
+        self.ledger.mark_instance_owners_backfilled()
 
     # --- control actions ----------------------------------------------------
 
-    def freeze(self, *, actor: str, agent_instance: Optional[str] = None, agent_class: Optional[str] = None, reason: str = "", unfreeze: bool = False) -> dict:
+    def freeze(
+        self,
+        *,
+        actor: str,
+        agent_instance: Optional[str] = None,
+        agent_class: Optional[str] = None,
+        reason: str = "",
+        unfreeze: bool = False,
+        responder: bool = False,
+    ) -> dict:
+        """Freeze (or lift a freeze on) one instance or one class.
+
+        ``responder`` marks a caller holding the responder role and not the
+        operator role (an automated responder such as AgentXDR). It may freeze
+        anything, but may lift only a freeze it placed on a target that was not
+        already frozen: an operator's freeze stands until an operator lifts it.
+        Its records carry ``"role": "responder"``; others keep their shape.
+        """
         if bool(agent_instance) == bool(agent_class):
             raise ValueError("freeze exactly one of agent_instance or agent_class")
         cap = "aab.unfreeze" if unfreeze else "aab.freeze"
+        marker = ("agent_instance", agent_instance) if agent_instance else ("agent_class", agent_class)
+        with self._lock:
+            if unfreeze and responder and marker not in self.state.responder_frozen:
+                raise PermissionError("a responder may lift only a freeze a responder made")
+            body: dict[str, Any] = {
+                "action": {"capability": cap, "verb": "unfreeze" if unfreeze else "freeze"},
+                "principal": {"agent_class": agent_class, "agent_instance": agent_instance} if agent_class or agent_instance else None,
+                "target": {"agent_instance": agent_instance} if agent_instance else {"agent_class": agent_class},
+                "human_actor": actor,
+                "reason": reason[:500],
+                "policy_version": self.policy.version,
+            }
+            if responder:
+                body["role"] = RESPONDER_ROLE
+            rec = self.ledger.append("control", body)
+            bucket = self.state.frozen_instances if agent_instance else self.state.frozen_classes
+            _apply_freeze(self.state, bucket, agent_instance or agent_class, marker, unfreeze=unfreeze, responder=responder)
+        return rec
+
+    def release_instance(self, *, actor: str, agent_instance: str, reason: str = "", owner: Optional[str] = None) -> dict:
+        """Free an instance name taken by the wrong agent (operator only).
+
+        With ``owner`` (an identity subject) the name goes straight to that
+        identity, so the squatter cannot win it back; without, its next
+        verified, bound use owns it. The release is a signed control record, so
+        a rebuilt owner table honours it too.
+        """
+        target: dict[str, Any] = {"agent_instance": agent_instance}
+        if owner:
+            # Only an identity the current policy binds: a typo or an unbound
+            # subject would hand the name straight back to the squatter.
+            if owner.startswith("unverified:") or self._stale_now(ASSIGNED_SCHEME, owner):
+                raise ValueError("owner must be an identity subject the current policy binds")
+            target["owner"] = owner
         with self._lock:
             rec = self.ledger.append(
                 "control",
                 {
-                    "action": {"capability": cap, "verb": "unfreeze" if unfreeze else "freeze"},
-                    "principal": {"agent_class": agent_class, "agent_instance": agent_instance} if agent_class or agent_instance else None,
-                    "target": {"agent_instance": agent_instance} if agent_instance else {"agent_class": agent_class},
+                    "action": {"capability": INSTANCE_RELEASE_CAP, "verb": "release"},
+                    "principal": {"agent_class": None, "agent_instance": agent_instance},
+                    "target": target,
                     "human_actor": actor,
                     "reason": reason[:500],
                     "policy_version": self.policy.version,
                 },
             )
-            bucket = self.state.frozen_instances if agent_instance else self.state.frozen_classes
-            key = agent_instance or agent_class
-            (bucket.discard if unfreeze else bucket.add)(key)
+            self.ledger.release_instance(agent_instance)
+            if owner:
+                self.ledger.claim_instance(agent_instance, owner, ASSIGNED_SCHEME, "")
         return rec
+
+    @staticmethod
+    def _stale_owner(policy: Policy) -> Callable[[str, str], bool]:
+        """Is an instance owner no longer bound in ``policy`` (its key rotated out)?
+
+        Judged by the subject alone, whatever scheme first claimed the name: a
+        subject bound by name is current while some class lists it; a did:key
+        subject is also current while the policy trusts any card issuer, since
+        it may be bound through a card (the broker cannot tell from policy which
+        keys an issuer vouches for). Conservative: a rotated card key keeps its
+        names until an operator releases them.
+        """
+        has_issuers = any(b.startswith("card-issuer:") for a in policy.agents.values() for b in a.identities)
+
+        def stale(_scheme: str, subject: str) -> bool:
+            if subject in policy.direct_bindings:
+                return False
+            return not (has_issuers and subject.startswith("did:key:"))
+
+        return stale
+
+    def _stale_now(self, scheme: str, subject: str) -> bool:
+        """``_stale_owner`` against the policy active at this instant (read under
+        the ledger lock), so a claim racing a reload uses the newest policy."""
+        return self._stale_owner(self.policy)(scheme, subject)
 
     def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
         return agent_instance in self.state.frozen_instances or agent_class in self.state.frozen_classes
@@ -297,7 +456,7 @@ class ControlPlane:
             outcome = Outcome("deny", REASONS["identity"], hard=True, detail=str(exc))
 
         if outcome is None:
-            outcome = self._check_binding(req, verified, agent)
+            outcome = self._check_binding(req, verified, agent, policy)
         intent_info = None
         if outcome is None and req.surface == "email" and verified is not None and isinstance(verified.claims.get("intent"), dict):
             outcome, intent_info = self._check_intent(req, policy, verified, now)
@@ -492,12 +651,17 @@ class ControlPlane:
             return bad("intent jti already used", "replay")
         return None, {"type": spec.type, "jti": jti, "from": msg["from"][:254], "message_id": str(msg.get("message_id", ""))[:300] or None}
 
-    def _check_binding(self, req: DecideRequest, v: Optional[VerifiedIdentity], agent) -> Optional[Outcome]:
+    def _check_binding(self, req: DecideRequest, v: Optional[VerifiedIdentity], agent, policy: Policy) -> Optional[Outcome]:
         if v is None:
             return None
         if agent is None:
             return Outcome("deny", REASONS["binding"], hard=True, detail=NOT_ENROLLED_DETAIL)
         if not (v.bindings & agent.identities):
+            return Outcome("deny", REASONS["binding"], hard=True, detail=NOT_BOUND_DETAIL)
+        # A key bound by name to one class acts as that class only, even when it
+        # also presents a card an issuer made for another class.
+        named = policy.direct_bindings.get(v.subject)
+        if named is not None and named != req.principal.agent_class:
             return Outcome("deny", REASONS["binding"], hard=True, detail=NOT_BOUND_DETAIL)
         if v.attested_class is not None and v.attested_class != req.principal.agent_class:
             return Outcome("deny", REASONS["binding"], hard=True, detail=CARD_CLASS_DETAIL)
@@ -505,6 +669,15 @@ class ControlPlane:
             return Outcome("deny", REASONS["binding"], hard=True, detail="agent card attests a different agent version")
         if agent.versions and req.principal.agent_version not in agent.versions:
             return Outcome("deny", REASONS["binding"], hard=True, detail="agent version is not pinned in policy")
+        # agent_instance is the caller's own claim. Its first verified, bound use
+        # ties the name to that identity (until an operator releases it), so no
+        # other key, in this class or another, can act under it; its denied
+        # attempts are filed under unverified:<name>, not charged to the owner.
+        # The claim is made here, before the intent, chain and authorize steps,
+        # so a call those deny has still claimed its name (backfill agrees).
+        owner = instance_owner(v.subject)
+        if self.ledger.claim_instance(req.principal.agent_instance, owner, v.scheme, req.principal.agent_class, stale=self._stale_now) != owner:
+            return Outcome("deny", REASONS["binding"], hard=True, detail=INSTANCE_OWNED_DETAIL)
         if self.is_frozen(req.principal.agent_class, req.principal.agent_instance):
             return Outcome("deny", REASONS["frozen"], hard=True)
         return None

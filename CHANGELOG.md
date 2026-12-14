@@ -6,6 +6,47 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## Unreleased
 
+### Security
+
+- **An `agent_instance` name now belongs to the identity that first used it.** The name is
+  the agent's own claim; until now any key bound to a class could act under any instance
+  name, including one another key was using, so an instance freeze, an instance replay or
+  AgentXDR's attribution could land on the wrong agent. The first decision whose identity
+  verifies and binds ties the name to that identity's subject, across all classes; any
+  other identity naming it gets a hard `identity not bound to agent class` deny with detail
+  `agent_instance is bound to another identity`, in observe mode too. Views file the
+  instance of those denials under `unverified:<name>`, never in the owner's history; the
+  class claim held, so the class keeps them. Owners live in a new `instance_owners` table
+  in the ledger database (rows are never updated in place). A key rotated out of policy
+  no longer holds its names (a card key keeps them while any card issuer is trusted). An
+  operator frees a name taken by the wrong agent with `POST /v1/instances/release`, a
+  signed control record, optionally naming the identity that gets it. On the first start
+  after upgrading, or on a fresh database, the broker rebuilds the table once from the
+  ledger (claims and releases in order, against the current policy). Ownership is
+  first-come, so per-invocation ids should be unpredictable; the table grows by one row per
+  distinct name and is not pruned. **Upgrade note:** a deployment where two keys share an
+  instance name will see the later key denied; give each its own name.
+- **Policy load refuses one identity binding under two agent classes.** A key listed under
+  two classes could act as either, so freezing one class left it working as the other. The
+  error names both classes, never the key. `card-issuer:` bindings are exempt (each card
+  attests one class, which the binding check enforces), and a key bound by name to one
+  class is refused when it presents a card for another. **Upgrade note:** a policy with such
+  a binding no longer loads; at start-up the node refuses to start, and `POST
+  /v1/policy/reload` keeps the old policy and answers with the error.
+- Agent class and instance names in a request may no longer start with `unverified:`, the
+  label views use for claims that did not hold; a real agent so named would mix into
+  another agent's filing (422).
+
+### Added
+
+- **`responder` role** for an automated responder such as AgentXDR, instead of a full
+  `operator` token. It may call `POST /v1/freeze`, and `POST /v1/unfreeze` only for a
+  freeze a responder placed on a target that was not already frozen: an operator's freeze
+  stands until an operator lifts it (403), even after a responder freezes the same target
+  again. It reads and decides nothing (`GET /v1/whoami` still answers it). Its freeze
+  records carry `"role": "responder"`; other control records keep their shape. A token
+  that also holds `operator` acts as an operator.
+
 ### Documentation
 
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) records how the three

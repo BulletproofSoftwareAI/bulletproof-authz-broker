@@ -25,7 +25,7 @@ import yaml
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, RedirectResponse, Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__
@@ -81,10 +81,27 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+def _no_view_label(v: Optional[str]) -> Optional[str]:
+    # "unverified:<name>" is a view label, never a name an agent can use.
+    if v is not None and v.startswith("unverified:"):
+        raise ValueError("must not start with 'unverified:'")
+    return v
+
+
 class FreezeBody(_Body):
     agent_instance: Optional[str] = Field(None, max_length=200)
     agent_class: Optional[str] = Field(None, max_length=128)
     reason: str = Field("", max_length=500)
+
+    _labels = field_validator("agent_instance", "agent_class")(_no_view_label)
+
+
+class InstanceReleaseBody(_Body):
+    agent_instance: str = Field(..., min_length=1, max_length=200)
+    reason: str = Field("", max_length=500)
+    owner: Optional[str] = Field(None, min_length=1, max_length=512)  # identity subject to hand the name to
+
+    _labels = field_validator("agent_instance", "owner")(_no_view_label)
 
 
 class RedeemBody(_Body):
@@ -299,19 +316,39 @@ def create_app(
             raise HTTPException(404, "no such record")
         return rec
 
-    @app.post("/v1/freeze")
-    def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator"))) -> dict:
+    def _freeze(body: FreezeBody, caller: PepCaller, unfreeze: bool) -> dict:
+        # A responder token (an automated responder such as AgentXDR) may freeze,
+        # and lift only its own freezes; holding operator as well lifts that limit.
+        responder = "operator" not in caller.roles
         try:
-            return plane.freeze(actor=caller.name, agent_instance=body.agent_instance, agent_class=body.agent_class, reason=body.reason)
+            return plane.freeze(
+                actor=caller.name,
+                agent_instance=body.agent_instance,
+                agent_class=body.agent_class,
+                reason=body.reason,
+                unfreeze=unfreeze,
+                responder=responder,
+            )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
+        except PermissionError as exc:
+            raise HTTPException(403, str(exc)) from None
+
+    @app.post("/v1/instances/release")
+    def release_instance(body: InstanceReleaseBody, caller: PepCaller = Depends(role("operator"))) -> dict:
+        """Free an instance name taken by the wrong agent; its next verified use owns it."""
+        try:
+            return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=body.reason, owner=body.owner)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+
+    @app.post("/v1/freeze")
+    def freeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:
+        return _freeze(body, caller, unfreeze=False)
 
     @app.post("/v1/unfreeze")
-    def unfreeze(body: FreezeBody, caller: PepCaller = Depends(role("operator"))) -> dict:
-        try:
-            return plane.freeze(actor=caller.name, agent_instance=body.agent_instance, agent_class=body.agent_class, reason=body.reason, unfreeze=True)
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from None
+    def unfreeze(body: FreezeBody, caller: PepCaller = Depends(role("operator", "responder"))) -> dict:
+        return _freeze(body, caller, unfreeze=True)
 
     @app.get("/v1/escalations")
     def escalations(status: Optional[str] = Query("pending", pattern=r"^(pending|approved|rejected|used)$"), _c: PepCaller = Depends(role("approver", "operator"))) -> dict:

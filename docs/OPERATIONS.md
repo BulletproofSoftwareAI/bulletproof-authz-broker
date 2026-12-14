@@ -118,11 +118,18 @@ CLI remote commands: `AAB_URL`, `AAB_TOKEN`.
 
 ## Roles and tokens
 
-`pep`, `attest_x509`, `operator`, `approver`, `auditor`. Give each PEP its
+`pep`, `attest_x509`, `operator`, `approver`, `auditor`, `responder`. Give each PEP its
 own token (`aab token create gateway --roles pep`; restart the PDP to load it) so the ledger names which
 enforcement point asked. Only grant `attest_x509` to a PEP that terminates
 mTLS and verifies the client's X.509-SVID itself. Tokens are stored as SHA-256
 hashes only.
+
+`responder` is for an automated responder that contains agents, such as AgentXDR
+(`aab token create agentxdr-contain --roles responder`). It may call `POST /v1/freeze`,
+and `POST /v1/unfreeze` only for a freeze a responder placed on a target that was
+not already frozen: a freeze an operator placed stands until an operator lifts it
+(the call answers 403), even if a responder freezes the same target again. It reads nothing else. Its freeze records carry `"role": "responder"`.
+A token holding `operator` as well acts as an operator.
 
 ## Console
 
@@ -139,6 +146,7 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 | Task | Command |
 | --- | --- |
 | Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
+| Free an instance name another agent took | `POST /v1/instances/release {"agent_instance": "…", "reason": "…", "owner": "<subject>"}` (operator); with `owner` the name goes to that identity, without it the next verified use owns it |
 | Unfreeze | `aab unfreeze …` |
 | Replay an agent's history | `aab replay --instance nhi_…` |
 | Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |

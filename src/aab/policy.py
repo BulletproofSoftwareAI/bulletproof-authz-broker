@@ -213,6 +213,8 @@ class Policy:
     federation: dict
     raw: dict = field(repr=False, default_factory=dict)
     detection: "DetectionSettings" = field(default_factory=lambda: DetectionSettings(("internal",), {}))
+    #: Each identity binding named directly (not ``card-issuer:``) -> its one agent class.
+    direct_bindings: dict[str, str] = field(default_factory=dict)
 
     def agent(self, agent_class: str) -> Optional[AgentPolicy]:
         return self.agents.get(agent_class)
@@ -341,6 +343,7 @@ def parse_policy(doc: Any) -> Policy:
             creds,
             str(a.get("description", ""))[:500],
         )
+    direct_bindings = _refuse_shared_bindings(agents)
 
     identity = doc.get("identity") or {}
     _expect_keys(identity, "identity", {"audience", "proof_max_age_s", "spiffe", "agent_card", "did"})
@@ -421,6 +424,7 @@ def parse_policy(doc: Any) -> Policy:
         federation=federation,
         raw=doc,
         detection=DetectionSettings(trusted_reach, sensitivity),
+        direct_bindings=direct_bindings,
     )
 
 
@@ -448,6 +452,32 @@ def _jsonable(value: Any) -> Any:
     if value is None or isinstance(value, (bool, int, str)):
         return value
     return str(value)
+
+
+def _refuse_shared_bindings(agents: dict[str, "AgentPolicy"]) -> dict[str, str]:
+    """One identity binding names one agent class.
+
+    A key listed under two classes could act as either, so a containment aimed
+    at one class (AgentXDR freezes the class a key is bound to) would leave the
+    same key working under the other. ``card-issuer:<did>`` is exempt: an
+    issuer may vouch for many classes, and each card attests its one class,
+    which the binding check enforces; and the engine refuses a key named here
+    for one class when it presents a card for another. The error names the
+    classes, never the binding (it may be a key the operator would rather not
+    print). Returns binding -> class for the bindings named directly.
+    """
+    seen: dict[str, str] = {}
+    for cls in sorted(agents):
+        for b in sorted(agents[cls].identities):
+            if b.startswith("card-issuer:"):
+                continue
+            other = seen.setdefault(b, cls)
+            if other != cls:
+                raise PolicyError(
+                    f"agents.{other} and agents.{cls} list the same identity binding;"
+                    " bind each identity to one agent class (card-issuer: bindings excepted)"
+                )
+    return seen
 
 
 def load_policy(path: str | os.PathLike) -> Policy:

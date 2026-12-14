@@ -24,11 +24,18 @@ import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Optional
+from typing import Any, Callable, Iterable, Iterator, Optional
 
 from cryptography.hazmat.primitives.asymmetric import ed25519
 
-from .attribution import UNATTRIBUTABLE_PARAMS, UNATTRIBUTABLE_SQL, is_unverified_label, strip_label
+from .attribution import (
+    INSTANCE_UNATTRIBUTABLE_PARAMS,
+    INSTANCE_UNATTRIBUTABLE_SQL,
+    UNATTRIBUTABLE_PARAMS,
+    UNATTRIBUTABLE_SQL,
+    is_unverified_label,
+    strip_label,
+)
 from .canonical import canonical_bytes, sha256_tagged, without
 from .crypto import SigningKey, verify
 from .ids import decision_id as new_decision_id
@@ -81,6 +88,15 @@ CREATE TABLE IF NOT EXISTS escalations (
     decided_at TEXT,
     used_by TEXT
 );
+CREATE TABLE IF NOT EXISTS instance_owners (
+    agent_instance TEXT PRIMARY KEY,
+    owner TEXT NOT NULL,
+    scheme TEXT NOT NULL,
+    agent_class TEXT NOT NULL,
+    claimed_at TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS instance_owners_no_update BEFORE UPDATE ON instance_owners
+    BEGIN SELECT RAISE(ABORT, 'instance owners are first-use only'); END;
 CREATE TABLE IF NOT EXISTS nonces (
     scope TEXT NOT NULL,
     nonce TEXT NOT NULL,
@@ -246,19 +262,21 @@ class Ledger:
         """
         if agent_instance:
             column, name = "agent_instance", agent_instance
+            sql, params = INSTANCE_UNATTRIBUTABLE_SQL, INSTANCE_UNATTRIBUTABLE_PARAMS
         elif agent_class:
             column, name = "agent_class", agent_class
+            sql, params = UNATTRIBUTABLE_SQL, UNATTRIBUTABLE_PARAMS
         else:
             raise LedgerError("replay needs agent_instance or agent_class")
         if is_unverified_label(name):
             rows = self._fetchall(
-                f"SELECT body FROM records WHERE ({column}=? AND {UNATTRIBUTABLE_SQL}) OR {column}=? ORDER BY seq LIMIT ?",
-                (strip_label(name), *UNATTRIBUTABLE_PARAMS, name, limit),
+                f"SELECT body FROM records WHERE ({column}=? AND {sql}) OR {column}=? ORDER BY seq LIMIT ?",
+                (strip_label(name), *params, name, limit),
             )
         else:
             rows = self._fetchall(
-                f"SELECT body FROM records WHERE {column}=? AND NOT {UNATTRIBUTABLE_SQL} ORDER BY seq LIMIT ?",
-                (name, *UNATTRIBUTABLE_PARAMS, limit),
+                f"SELECT body FROM records WHERE {column}=? AND NOT {sql} ORDER BY seq LIMIT ?",
+                (name, *params, limit),
             )
         return [json.loads(r[0]) for r in rows]
 
@@ -402,6 +420,54 @@ class Ledger:
                 return True
             except sqlite3.IntegrityError:
                 return False
+
+    # --- instance owners ---------------------------------------------------
+
+    def claim_instance(
+        self,
+        agent_instance: str,
+        owner: str,
+        scheme: str,
+        agent_class: str,
+        *,
+        stale: Optional[Callable[[str, str], bool]] = None,
+        at: Optional[str] = None,
+    ) -> str:
+        """Bind ``agent_instance`` to ``owner`` on first use; return the owner on file.
+
+        Atomic: of two first uses racing for one name, exactly one becomes the
+        owner and both callers are told which. Rows are never updated in place.
+        A name changes hands only when ``stale(scheme, owner)`` says its owner
+        is no longer bound in policy (a rotated key), or through
+        :meth:`release_instance`, which the engine calls only after writing a
+        signed release record.
+        """
+        with self._lock:
+            self._db.execute(
+                "INSERT OR IGNORE INTO instance_owners(agent_instance, owner, scheme, agent_class, claimed_at) VALUES (?,?,?,?,?)",
+                (agent_instance, owner, scheme, agent_class, at or now_iso()),
+            )
+            cur, cur_scheme = self._db.execute(
+                "SELECT owner, scheme FROM instance_owners WHERE agent_instance=?", (agent_instance,)
+            ).fetchone()
+            if cur != owner and stale is not None and stale(cur_scheme, cur):
+                self._db.execute("DELETE FROM instance_owners WHERE agent_instance=?", (agent_instance,))
+                self._db.execute(
+                    "INSERT INTO instance_owners(agent_instance, owner, scheme, agent_class, claimed_at) VALUES (?,?,?,?,?)",
+                    (agent_instance, owner, scheme, agent_class, at or now_iso()),
+                )
+                cur = owner
+        return cur
+
+    def release_instance(self, agent_instance: str) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM instance_owners WHERE agent_instance=?", (agent_instance,))
+
+    def instance_owners_backfilled(self) -> bool:
+        return self._meta("instance_owners_backfilled") is not None
+
+    def mark_instance_owners_backfilled(self) -> None:
+        self._set_meta("instance_owners_backfilled", now_iso())
 
     def close(self) -> None:
         with self._lock:

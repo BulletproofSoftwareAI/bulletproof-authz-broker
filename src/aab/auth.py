@@ -14,6 +14,8 @@ Roles
 ``operator``     freeze/unfreeze, reload policy, propose baselines, read feed
 ``approver``     approve/reject escalations (the token name is the human actor)
 ``auditor``      read feed, replay, verify the ledger
+``responder``    freeze; unfreeze only what a responder froze (for an automated
+                 responder such as AgentXDR, instead of a full operator token)
 
 Tokens are compared in constant time. ``aab token create`` mints one and
 prints it once.
@@ -31,7 +33,7 @@ from typing import Optional
 
 import yaml
 
-ROLES = frozenset({"pep", "attest_x509", "operator", "approver", "auditor"})
+ROLES = frozenset({"pep", "attest_x509", "operator", "approver", "auditor", "responder"})
 
 
 class AuthConfigError(ValueError):

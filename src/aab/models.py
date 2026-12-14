@@ -45,6 +45,15 @@ class Principal(_Strict):
     agent_instance: str = Field(..., min_length=1, max_length=200, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
     identity: Identity
 
+    @field_validator("agent_class", "agent_instance")
+    @classmethod
+    def _not_a_view_label(cls, v: str) -> str:
+        # Views file claims that did not hold under "unverified:<name>"; a real
+        # agent named that way would mix into another agent's filing.
+        if v.startswith("unverified:"):
+            raise ValueError("must not start with 'unverified:'")
+        return v
+
 
 class DelegationLink(_Strict):
     decision_id: str = Field(..., min_length=1, max_length=100)
