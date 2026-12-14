@@ -57,7 +57,7 @@ PDP:
 | --- | --- |
 | `AAB_SIGNING_KEY` | Node Ed25519 key (PEM, 0600). Its did:key is the node id PEPs and peers pin |
 | `AAB_POLICY` | Policy file (see `examples/policy.yaml`) |
-| `AAB_TOKENS_FILE` | API tokens: `{tokens: [{name, sha256, roles}]}`; create with `aab token create` |
+| `AAB_TOKENS_FILE` | API tokens: `{tokens: [{name, sha256, roles, expires_at}]}` (`expires_at` optional, RFC 3339 UTC such as `"2027-01-01T00:00:00Z"`); create with `aab token create`. Re-read without a restart by `aab token reload` / `POST /v1/tokens/reload` (needs `AAB_ADMIN_WRITES=1`); a bad file is refused and the loaded tokens stay. The node never writes this file |
 | `AAB_LEDGER_PATH` | SQLite ledger (default `aab-ledger.db`) |
 | `AAB_LEDGER_SYNC` | SQLite `synchronous`: `FULL` (default, durable) or `NORMAL` |
 | `VAULT_ADDR`, `VAULT_NAMESPACE`, `VAULT_CACERT` | Vault for `vault://` credentials (https only) |
@@ -66,7 +66,7 @@ PDP:
 | `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
 | `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/check` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
-| `AAB_ADMIN_WRITES=1` | Let operators enroll agents and apply proposed grants over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead |
+| `AAB_ADMIN_WRITES=1` | Let operators enroll agents, apply proposed grants and reload the tokens file over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead. Emergency actions (freeze, unfreeze, instance release, token revoke) do not need it |
 | `AAB_CONSOLE_IDLE_MINUTES` | Minutes without a person's input (pointer, key, wheel, touch) before the console signs out and records why; background polling does not count. Default 15, 0 turns it off, at most 1440 |
 | `AAB_CONSOLE_ORIGINS` | Comma-separated exact origins (`scheme://host[:port]`) allowed to send writes when a proxy in front of the broker rewrites `Host`, for a console embedded behind another front end. Empty by default; same-origin use needs nothing |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
@@ -121,7 +121,8 @@ CLI remote commands: `AAB_URL`, `AAB_TOKEN`.
 ## Roles and tokens
 
 `pep`, `attest_x509`, `operator`, `approver`, `auditor`, `responder`. Give each PEP its
-own token (`aab token create gateway --roles pep`; restart the PDP to load it) so the ledger names which
+own token (`aab token create gateway --roles pep`; load it with `aab token reload` on a node with
+`AAB_ADMIN_WRITES=1`, or restart the PDP) so the ledger names which
 enforcement point asked. Only grant `attest_x509` to a PEP that terminates
 mTLS and verifies the client's X.509-SVID itself. Tokens are stored as SHA-256
 hashes only.
@@ -133,6 +134,39 @@ not already frozen: a freeze an operator placed stands until an operator lifts i
 (the call answers 403), even if a responder freezes the same target again. It reads nothing else. Its freeze records carry `"role": "responder"`.
 A token holding `operator` as well acts as an operator.
 
+### Token lifecycle
+
+The host mints; the node lists, reloads and revokes. Tokens are only ever created on the host:
+
+- `aab token create NAME --roles R[,R] [--expires 90d|12h|2027-01-01T00:00:00Z]` writes the hash,
+  roles and optional `expires_at` (UTC) into `AAB_TOKENS_FILE` and prints the token once. From
+  `expires_at` on, the token answers 401 `token expired at …`.
+- `aab token reload [--reason "…"]` (`POST /v1/tokens/reload`, operator, needs `AAB_ADMIN_WRITES=1`)
+  re-reads the file. A file that does not parse, fails validation or lists no tokens is refused
+  (422) and the loaded tokens stay. Each reload is an `aab.tokens.reload` control record naming
+  who reloaded and which names were added, removed or changed.
+- `aab token revoke NAME` (`POST /v1/tokens/{name}/revoke`, operator, step-up) stops the token at
+  once (401 `token revoked`). It does not need `AAB_ADMIN_WRITES` (revoking a stolen token is an
+  emergency) and never touches the tokens file: the revocation is an `aab.token.revoke` control
+  record, replayed at every start, that names the token's fingerprint (a one-way digest of its
+  stored hash). Mint a replacement under the same name and it works. A token may revoke itself.
+- `aab token list` (`GET /v1/tokens`, operator or auditor): names, roles, expiry, revoked, and
+  when each was last used. Last use is kept in memory and starts empty when the node starts.
+  Hashes are never shown.
+
+### Step-up
+
+A person's destructive change asks for their own token again and a typed reason, checked by the
+node on that request: unfreeze, `POST /v1/instances/release`, token revoke, and applying a
+proposed grant from the console (`POST /v1/policy/propose/apply`). The body carries
+`"step_up": {"token": "<your token again>", "reason": "<8 to 500 characters>"}`. Missing: 403
+`step-up required…`; another token (even a valid one) or a bad reason: 403 `step-up refused…`.
+The reason goes into the signed record with `"step_up": true`; the re-entered token is never
+stored or logged. The CLI (`aab unfreeze`, `aab token revoke`) asks for the reason (or takes
+`--reason`) and the token at the terminal, and refuses to run without one rather than reuse
+`AAB_TOKEN`. `responder`-only tokens are exempt: AgentXDR freezes and unfreezes without a
+step-up, as in 0.4.0. Freezing never needs one.
+
 ## Console
 
 Open `http://127.0.0.1:8440/console/` and sign in with a token. The console shows what that
@@ -142,6 +176,12 @@ reloading the page signs you out.
 
 Give each person their own `operator` or `approver` token: the ledger records the token's name as
 the human actor. Tokens are still created on the node (`aab token create`), never in the console.
+Operators and auditors see the tokens under Access (expiry, revoked, last used, and the freezes each
+responder token has in place, so AgentXDR's containment is visible); operators can revoke a token
+and, where admin writes are on, reload the tokens file. Unfreeze, release of an instance name (the
+Release name button on an instance row under Agents & grants), apply and revoke open a step-up
+dialog: your token again and a reason. The re-entered token is cleared from the page as soon as it
+is read.
 
 Signing in, signing out (with its cause: the person, or the idle limit) and every ledger export are
 signed control records (`aab.console.signin`, `aab.console.signout`, `aab.ledger.export`) naming the
@@ -149,7 +189,8 @@ token, so an auditor can see who used the console and who took a copy of the led
 enforced from them. A token's repeated sign-ins or sign-outs within 60 seconds are recorded once,
 and each token may export once every 10 seconds. Idle sign-out forgets the token in the browser;
 it does not revoke it. Tokens holding only machine roles (`pep`, `responder`, `attest_x509`) cannot sign
-in to the console.
+in to the console: sign-in answers 403 `console sign-in refused: <role> is a machine role; …` and
+the console says so.
 
 A write that a browser marks as coming from another site (`Sec-Fetch-Site: cross-site` or
 `same-site`), or, from a browser without that header, whose `Origin` is not this host, is refused
@@ -161,8 +202,9 @@ enforcement points, AgentXDR) are not affected.
 | Task | Command |
 | --- | --- |
 | Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
-| Free an instance name another agent took | `POST /v1/instances/release {"agent_instance": "…", "reason": "…", "owner": "<subject>"}` (operator); with `owner` the name goes to that identity, without it the next verified use owns it |
-| Unfreeze | `aab unfreeze …` |
+| Free an instance name another agent took | Console: Release name on the instance row; or `POST /v1/instances/release {"agent_instance": "…", "owner": "<subject>", "step_up": {"token": "…", "reason": "…"}}` (operator, step-up); with `owner` the name goes to that identity, without it the next verified use owns it |
+| Unfreeze | `aab unfreeze --instance … [--reason "…"]` (asks for your token again) |
+| List / revoke / reload tokens | `aab token list`, `aab token revoke NAME [--reason "…"]`, `aab token reload` |
 | Replay an agent's history | `aab replay --instance nhi_…` |
 | Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |
 | Reload policy | `aab reload` (an invalid policy is refused; the old one stays active) |

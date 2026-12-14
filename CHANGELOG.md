@@ -33,8 +33,55 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   hash in both repos' tests (`tests/test_console_kit.py`), which also run its behaviour under
   Node (`tests/js/kit_behaviour.js`: idle, sleep and wake, limits, requests, escaping).
 
+### Security (admin consoles plan, Phase 3, part 1)
+
+- **Step-up for a person's destructive changes.** `POST /v1/unfreeze` with an operator token,
+  `POST /v1/instances/release`, `POST /v1/tokens/{name}/revoke` and `POST
+  /v1/policy/propose/apply` need `"step_up": {"token": "<the caller's own token, re-entered>",
+  "reason": "<typed reason>"}`: the token must match the bearer's stored hash (another valid token
+  is refused) and the reason must be 8 to 500 characters after trimming. Missing: 403 `step-up
+  required…`; wrong token or bad reason: 403 `step-up refused…`. The reason is recorded in the
+  signed control record with `"step_up": true` (`aab.policy.activate` gains `reason` and
+  `step_up` for an apply); the re-entered token is never stored or logged. `responder`-only
+  tokens keep the 0.4.0 contract: AgentXDR freezes and unfreezes with no step-up. Freezing never
+  needs one.
+- **Token expiry.** A tokens-file entry may carry `expires_at` (RFC 3339 UTC); `aab token create
+  --expires 90d|12h|<time>` writes it. An expired token answers 401 `token expired at …`.
+- **Token revoke.** `POST /v1/tokens/{name}/revoke` (operator, step-up; `aab token revoke`)
+  stops a token at once (401 `token revoked`). It is an `aab.token.revoke` control record naming
+  the token, actor, reason and a fingerprint (a domain-separated digest of the stored hash, not the
+  hash), replayed at start, so it survives a restart without the tokens file being writable; a
+  token minted again under the same name works. Not behind `AAB_ADMIN_WRITES` (an emergency); a
+  token may revoke itself.
+- **Tokens reload without a restart.** `POST /v1/tokens/reload` (operator, `AAB_ADMIN_WRITES=1`;
+  `aab token reload`) re-reads `AAB_TOKENS_FILE`, records `aab.tokens.reload` (added, removed and
+  changed names; count), then swaps. A file that does not parse, fails validation or lists no
+  tokens is refused (422) and the current set stays.
+- **Machine roles at console sign-in.** `POST /v1/console/signin` with only `pep`, `responder` or
+  `attest_x509` answers 403 `console sign-in refused: <role> is a machine role; …` (it answered the
+  generic `token lacks the required role` before); the console shows that it is a machine token.
+
+### Added
+
+- Console: the Access view lists tokens for operators and auditors (roles, expiry, revoked, last
+  used, the freezes each responder token has in place, and whether this node allows admin writes),
+  with Revoke and Reload tokens file for operators; Release name on each instance row under
+  Agents & grants; one step-up dialog (in `console.js`; the shared kit is unchanged) for unfreeze,
+  apply, release and revoke, which clears the re-entered token as soon as it is read. The create
+  token helper shows `--expires` and the `responder` role and still only prints the host command.
+- CLI: `aab token list`, `aab token revoke NAME [--reason]`, `aab token reload [--reason]`,
+  `aab token create … --expires`.
+
 ### Changed
 
+- **`aab unfreeze` asks for a step-up**: the reason (or `--reason`) and your token again, at the
+  terminal; without a terminal it refuses instead of reusing `AAB_TOKEN`. Scripts that unfreeze
+  with an operator token must be run interactively or use a `responder` token for freezes a
+  responder placed.
+- `GET /v1/tokens` is now open to auditors as well as operators and no longer returns
+  `sha256_prefix` (no hash or part of one); it adds `machine`, `expires_at`, `expired`, `revoked`,
+  `revoked_at`, `revoked_by`, `freezes` (responder tokens) and the node's `admin_writes` and
+  `reloadable`. `last_used_at` is unchanged (in memory since start).
 - `/v1/whoami` gains `idle_timeout_s`. The ledger gains one control record per console sign-in,
   sign-out and export; a tool that counts records should expect them.
 

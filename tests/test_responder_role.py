@@ -28,6 +28,10 @@ def H(tok):
     return {"Authorization": f"Bearer {tok}"}
 
 
+def SU(tok, reason="confirmed with the owner"):
+    return {"step_up": {"token": tok, "reason": reason}}
+
+
 def _env(tmp_path, agent):
     plane = make_plane(tmp_path, base_policy(agent))
     return TestClient(create_app(plane, _store()), raise_server_exceptions=False), plane
@@ -71,7 +75,7 @@ def test_operator_refreeze_takes_the_freeze_over(env, agent):
     client.post("/v1/freeze", json=CLS, headers=H("resp"))
     client.post("/v1/freeze", json=CLS, headers=H("op"))
     assert client.post("/v1/unfreeze", json=CLS, headers=H("resp")).status_code == 403
-    assert client.post("/v1/unfreeze", json=CLS, headers=H("op")).status_code == 200
+    assert client.post("/v1/unfreeze", json={**CLS, **SU("op")}, headers=H("op")).status_code == 200
     assert plane.decide(agent.request(), PEP)["decision"] == "allow"
 
 
@@ -105,7 +109,9 @@ def test_responder_freezes_are_scoped_by_target(env, agent):
 def test_operator_plus_responder_acts_as_operator(env):
     client, plane = env
     client.post("/v1/freeze", json=CLS, headers=H("op"))
-    r = client.post("/v1/unfreeze", json=CLS, headers=H("both"))
+    # It holds operator, so lifting a freeze is a person's change and needs a step-up.
+    assert client.post("/v1/unfreeze", json=CLS, headers=H("both")).status_code == 403
+    r = client.post("/v1/unfreeze", json={**CLS, **SU("both")}, headers=H("both"))
     assert r.status_code == 200 and "role" not in r.json()
     assert "role" not in client.post("/v1/freeze", json=CLS, headers=H("both")).json()
 
@@ -121,16 +127,16 @@ def test_only_operators_release_instance_names(env):
     client, _ = env
     for tok in ("resp", "pep", "pr"):
         assert client.post("/v1/instances/release", json={"agent_instance": "x"}, headers=H(tok)).status_code == 403
-    r = client.post("/v1/instances/release", json={"agent_instance": "x", "reason": "wrong owner"}, headers=H("op"))
+    r = client.post("/v1/instances/release", json={"agent_instance": "x", "reason": "wrong owner", **SU("op", "wrong owner")}, headers=H("op"))
     assert r.status_code == 200 and r.json()["target"] == {"agent_instance": "x"}
 
 
 def test_release_with_owner_over_http(env, agent):
     client, plane = env
     plane.decide(agent.request(), PEP)
-    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did}, headers=H("op"))
+    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did, **SU("op")}, headers=H("op"))
     assert r.status_code == 200 and r.json()["target"]["owner"] == agent.did
-    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did + "x"}, headers=H("op"))
+    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did + "x", **SU("op")}, headers=H("op"))
     assert r.status_code == 422
 
 

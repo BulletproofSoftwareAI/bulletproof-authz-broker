@@ -30,6 +30,9 @@ KNOWN_ENDPOINTS = {
     "/v1/freezes",
     "/v1/peps",
     "/v1/tokens",
+    "/v1/tokens/reload",
+    "/v1/tokens/{name}/revoke",
+    "/v1/instances/release",
     "/v1/ledger/export",
     "/v1/ledger/verify",
     "/v1/policy/propose",
@@ -166,7 +169,7 @@ def test_every_called_endpoint_is_known() -> None:
 
 def test_apply_sends_the_reviewed_proposal_digest() -> None:
     js = strip_js_comments(read("console.js"))
-    assert re.search(r"P\.proposeApply, \{ body: \{ agent_class: k, proposal_digest: prop\.proposal_digest \} \}", js)
+    assert re.search(r"P\.proposeApply, \{ body: \{ agent_class: k, proposal_digest: prop\.proposal_digest, step_up: su \} \}", js)
     assert "The proposed grant changed since you opened it. Review the new proposal." in js
 
 
@@ -185,3 +188,45 @@ def test_server_strings_go_through_escape() -> None:
     m = re.search(r"const ESCAPES = .*", kit)
     assert m and all(ch in m.group(0) for ch in ("&amp;", "&lt;", "&gt;", "&quot;", "&#39;"))
     assert "/[&<>\"']/g" in kit
+
+
+def test_destructive_changes_send_a_step_up() -> None:
+    """Unfreeze, apply, instance release and token revoke send step_up {token, reason} (aab/server.py check_step_up)."""
+    js = strip_js_comments(read("console.js"))
+    assert "if (su) body.step_up = su;" in js  # unfreeze
+    assert "proposal_digest: prop.proposal_digest, step_up: su" in js  # apply
+    assert "{ body: { agent_instance: inst, step_up: su } }" in js  # release
+    assert "fillPath(P.tokenRevoke, { name }), { body: { step_up: su } }" in js  # revoke
+    assert "const STEP_UP_MIN = 8, STEP_UP_MAX = 500;" in js
+    # The step-up dialog lives in console.js; the shared kit is unchanged.
+    assert "stepUp" not in read("kit.js")
+
+
+def test_reentered_token_is_cleared_at_once() -> None:
+    js = strip_js_comments(read("console.js"))
+    body = js[js.index("async function stepUpGo()"):]
+    body = body[: body.index("\n}\n")]
+    # Read, then cleared before any check or request, so it never stays in the page.
+    assert body.index('const token = tokEl.value.trim();') < body.index('tokEl.value = "";') < body.index("step.run(")
+    assert 'type="password" id="su-token" autocomplete="off"' in js
+
+
+def test_role_gating_for_new_actions() -> None:
+    js = strip_js_comments(read("console.js"))
+    caps = re.search(r"const CAPS = \{(.*?)\};", js, re.S).group(1)
+    operator = re.search(r'operator: \[(.*?)\]', caps).group(1)
+    auditor = re.search(r'auditor: \[(.*?)\]', caps).group(1)
+    approver = re.search(r'approver: \[(.*?)\]', caps).group(1)
+    for cap in ('"release"', '"revoke"', '"tokens-reload"', '"tokens"'):
+        assert cap in operator, cap
+    assert '"tokens"' in auditor and '"revoke"' not in auditor and '"release"' not in auditor
+    assert '"tokens"' not in approver
+    # No token is ever minted in the browser: the modal only shows the host command, and the
+    # broker has no endpoint that creates one (every called endpoint is in KNOWN_ENDPOINTS).
+    assert "aab token create" in js
+    assert not any(e.startswith("/v1/tokens") and e not in ("/v1/tokens", "/v1/tokens/reload", "/v1/tokens/{name}/revoke") for e in KNOWN_ENDPOINTS)
+
+
+def test_machine_role_signin_message() -> None:
+    js = strip_js_comments(read("console.js"))
+    assert "console sign-in refused: (.+?) is a machine role" in js

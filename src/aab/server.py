@@ -32,7 +32,7 @@ from starlette.concurrency import run_in_threadpool
 
 from . import __version__
 from . import views
-from .auth import ROLES, TokenStore
+from .auth import MACHINE_ROLES, ROLES, AuthConfigError, TokenStore, format_utc, same_token
 from .broker import BrokerError, CredentialBroker, backend_from_env
 from .crypto import SigningKey
 from .detection import advisor_from_env
@@ -67,6 +67,10 @@ _CONSOLE_TYPES = {
     "woff2": "font/woff2",
 }
 WRITES_DISABLED = "admin writes are disabled on this node"
+#: Step-up (re-enter your own token and type a reason) for destructive changes by a person.
+STEP_UP_REQUIRED = "step-up required"
+STEP_UP_REFUSED = "step-up refused"
+STEP_UP_REASON_MIN, STEP_UP_REASON_MAX = 8, 500
 CROSS_SITE_REFUSED = "cross-site request refused"
 #: Roles that may sign in to the console (machine roles such as pep or responder may not).
 CONSOLE_ROLES = ("approver", "auditor", "operator")
@@ -175,10 +179,22 @@ def _no_view_label(v: Optional[str]) -> Optional[str]:
     return v
 
 
+class StepUp(_Body):
+    """The caller's own token, re-entered, and a typed reason; checked on this request only.
+
+    Lengths are checked by :func:`check_step_up` (403), not here, so a bad step-up is
+    always refused the same way. The token is never stored or logged.
+    """
+
+    token: str = Field("", max_length=4096)
+    reason: str = Field("", max_length=4096)
+
+
 class FreezeBody(_Body):
     agent_instance: Optional[str] = Field(None, max_length=200)
     agent_class: Optional[str] = Field(None, max_length=128)
     reason: str = Field("", max_length=500)
+    step_up: Optional[StepUp] = None  # required to unfreeze with an operator token
 
     _labels = field_validator("agent_instance", "agent_class")(_no_view_label)
 
@@ -187,6 +203,7 @@ class InstanceReleaseBody(_Body):
     agent_instance: str = Field(..., min_length=1, max_length=200)
     reason: str = Field("", max_length=500)
     owner: Optional[str] = Field(None, min_length=1, max_length=512)  # identity subject to hand the name to
+    step_up: Optional[StepUp] = None  # required
 
     _labels = field_validator("agent_instance", "owner")(_no_view_label)
 
@@ -222,6 +239,15 @@ class ApplyBody(_Body):
     agent_class: str = Field(..., min_length=1, max_length=128)
     # The digest of the "result" grant GET /v1/policy/propose showed the operator.
     proposal_digest: str = Field(..., pattern=r"^sha256:[0-9a-f]{64}$")
+    step_up: Optional[StepUp] = None  # required
+
+
+class TokenRevokeBody(_Body):
+    step_up: Optional[StepUp] = None  # required
+
+
+class TokensReloadBody(_Body):
+    reason: str = Field("", max_length=500)
 
 
 class OutageBody(_Body):
@@ -240,7 +266,11 @@ def _small(detail: dict, limit: int = 8192) -> dict:
 
 
 def role_dependency(*allowed: str):
-    """FastAPI dependency: a bearer token holding one of ``allowed`` roles."""
+    """FastAPI dependency: a bearer token holding one of ``allowed`` roles.
+
+    A token that matches but is revoked (a signed revocation in the ledger) or past its
+    ``expires_at`` is refused with 401 and says which.
+    """
 
     def dep(request: Request) -> PepCaller:
         header = request.headers.get("authorization", "")
@@ -248,14 +278,53 @@ def role_dependency(*allowed: str):
         entry = request.app.state.tokens.authenticate(token)
         if entry is None:
             raise HTTPException(401, "missing or invalid bearer token", headers={"WWW-Authenticate": "Bearer"})
+        plane = request.app.state.plane
+        if plane.is_token_revoked(entry.fingerprint):
+            raise HTTPException(401, "token revoked; ask an operator for a new one", headers={"WWW-Authenticate": "Bearer"})
+        if entry.expired(plane.clock()):
+            raise HTTPException(
+                401, f"token expired at {format_utc(entry.expires_at)}; ask an operator for a new one", headers={"WWW-Authenticate": "Bearer"}
+            )
         last_used = getattr(request.app.state, "token_last_used", None)
         if last_used is not None:
             last_used[entry.name] = now_iso()
         if not entry.roles & set(allowed):
             raise HTTPException(403, "token lacks the required role")
-        return PepCaller(entry.name, entry.roles)
+        return PepCaller(entry.name, entry.roles, entry.sha256)
 
     return dep
+
+
+def check_step_up(caller: PepCaller, step_up: Optional[StepUp], *, required: bool = True) -> Optional[str]:
+    """The one step-up check: the typed reason (stripped) if ``step_up`` holds, else 403.
+
+    Holds when ``step_up.token`` is the very token this request authenticated with (compared by
+    stored hash, in constant time; another valid token is refused) and the reason is 8 to 500
+    characters after stripping. Absent and not ``required``: None. The token is never stored
+    or logged; the reason goes into the signed control record.
+    """
+    if step_up is None:
+        if required:
+            raise HTTPException(
+                403, f"{STEP_UP_REQUIRED}: re-enter your own token and type a reason (step_up.token, step_up.reason)"
+            )
+        return None
+    if caller.token_sha256 is None or not same_token(step_up.token, caller.token_sha256):
+        logger.warning("step-up refused for %s: the re-entered token is not the caller's", lg(caller.name))
+        raise HTTPException(403, f"{STEP_UP_REFUSED}: the re-entered token is not the token this request was made with")
+    reason = step_up.reason.strip()
+    if not STEP_UP_REASON_MIN <= len(reason) <= STEP_UP_REASON_MAX:
+        raise HTTPException(403, f"{STEP_UP_REFUSED}: the reason must be {STEP_UP_REASON_MIN} to {STEP_UP_REASON_MAX} characters")
+    return reason
+
+
+def _one_reason(body_reason: str, step_reason: Optional[str]) -> str:
+    """The reason to record: the step-up's, which a separate ``reason`` field may repeat but not contradict."""
+    if step_reason is None:
+        return body_reason
+    if body_reason.strip() and body_reason.strip() != step_reason:
+        raise HTTPException(422, "give the reason once: step_up.reason is recorded, and reason, if sent, must match it")
+    return step_reason
 
 
 def create_app(
@@ -268,6 +337,7 @@ def create_app(
     console_idle_s: int = DEFAULT_CONSOLE_IDLE_S,
     console_origins: frozenset[str] = frozenset(),
     export_min_interval_s: float = EXPORT_MIN_INTERVAL_S,
+    tokens_path: Optional[str | os.PathLike] = None,
 ) -> FastAPI:
     app = FastAPI(
         title="Agent Authorization Broker",
@@ -278,7 +348,11 @@ def create_app(
     )
     app.state.plane = plane
     app.state.tokens = tokens
+    # The file POST /v1/tokens/reload re-reads (AAB_TOKENS_FILE); None: nothing to reload.
+    app.state.tokens_path = Path(tokens_path) if tokens_path else None
+    # When each token was last accepted, in memory only: empty again after a restart.
     app.state.token_last_used = {}
+    tokens_lock = threading.Lock()
     app.state.admin_writes = admin_writes
     app.state.console_idle_s = console_idle_s
     app.state.console_origins = frozenset(console_origins)
@@ -437,14 +511,18 @@ def create_app(
         # A responder token (an automated responder such as AgentXDR) may freeze,
         # and lift only its own freezes; holding operator as well lifts that limit.
         responder = "operator" not in caller.roles
+        # Lifting a freeze with operator power is a person's destructive change: step-up. A
+        # responder-only token keeps the 0.4.0 machine contract (no step-up), and so does a freeze.
+        step_reason = check_step_up(caller, body.step_up, required=unfreeze and not responder)
         try:
             return plane.freeze(
                 actor=caller.name,
                 agent_instance=body.agent_instance,
                 agent_class=body.agent_class,
-                reason=body.reason,
+                reason=_one_reason(body.reason, step_reason),
                 unfreeze=unfreeze,
                 responder=responder,
+                step_up=step_reason is not None,
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -454,8 +532,9 @@ def create_app(
     @app.post("/v1/instances/release")
     def release_instance(body: InstanceReleaseBody, caller: PepCaller = Depends(role("operator"))) -> dict:
         """Free an instance name taken by the wrong agent; its next verified use owns it."""
+        reason = _one_reason(body.reason, check_step_up(caller, body.step_up))
         try:
-            return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=body.reason, owner=body.owner)
+            return plane.release_instance(actor=caller.name, agent_instance=body.agent_instance, reason=reason, owner=body.owner, step_up=True)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
 
@@ -530,8 +609,15 @@ def create_app(
         }
 
     @app.post("/v1/console/signin")
-    def console_signin(caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
+    def console_signin(caller: PepCaller = Depends(role(*sorted(ROLES)))) -> dict:
         """The console's sign-in: who this token is, recorded as a signed control record."""
+        if not caller.roles & set(CONSOLE_ROLES):
+            machine = sorted(caller.roles & MACHINE_ROLES) or sorted(caller.roles)
+            raise HTTPException(
+                403,
+                f"console sign-in refused: {', '.join(machine)} is a machine role; "
+                "sign in with a person's own operator, approver or auditor token",
+            )
         if recent_console_record(caller.name, "signin", CONSOLE_RECORD_COALESCE_S) is None:
             rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")
             note_console_record(caller.name, "signin", rec["decision_id"])
@@ -570,12 +656,20 @@ def create_app(
     @app.get("/v1/peps")
     def peps(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
         since = views.window_start(datetime.now(timezone.utc), 24)
-        names = [e.name for e in tokens.entries if "pep" in e.roles]
+        names = [e.name for e in app.state.tokens.entries if "pep" in e.roles]
         return views.peps_view(names, *plane.ledger.pep_counts(since))
 
     @app.get("/v1/tokens")
-    def tokens_read(_c: PepCaller = Depends(role("operator"))) -> dict:
-        return views.tokens_view(tokens.entries, app.state.token_last_used)
+    def tokens_read(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
+        st = plane.state
+        current = app.state.tokens
+        freezes = None
+        if any("responder" in e.roles for e in current.entries):
+            freezes = views.freezes_view(plane.ledger.iter_kind("control"), set(st.frozen_classes), set(st.frozen_instances))
+        body = views.tokens_view(current.entries, app.state.token_last_used, revoked=dict(st.revoked_tokens), now=plane.clock(), freezes=freezes)
+        body["admin_writes"] = app.state.admin_writes
+        body["reloadable"] = app.state.tokens_path is not None
+        return body
 
     @app.get("/v1/ledger/export")
     def ledger_export(caller: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
@@ -608,7 +702,7 @@ def create_app(
 
         return dep
 
-    def write_policy(mutate: Callable[[dict], dict], actor: str):
+    def write_policy(mutate: Callable[[dict], dict], actor: str, *, reason: str = "", step_up: bool = False):
         """Edit the policy file and activate it; on any failure the old file and policy stay."""
         with policy_write_lock:
             path = plane.policy_path
@@ -616,7 +710,7 @@ def create_app(
             doc = mutate(yaml.safe_load(old_text))  # may refuse (409) before anything is written
             try:
                 dump_policy(doc, path)
-                return plane.reload_policy(actor)
+                return plane.reload_policy(actor, reason=reason, step_up=step_up)
             except BaseException as exc:
                 # Whatever failed (validation, I/O, the ledger), put the previous file back. The
                 # engine records before it swaps, so the previous policy is still the active one.
@@ -643,6 +737,7 @@ def create_app(
 
     @app.post("/v1/policy/propose/apply")
     def apply(body: ApplyBody, caller: PepCaller = Depends(admin_writer("aab propose <agent-class> --apply"))) -> dict:
+        reason = check_step_up(caller, body.step_up)
         if plane.policy.agent(body.agent_class) is None:
             raise HTTPException(404, "agent class is not enrolled")
         proposal = propose_grant(plane.ledger.iter_class(body.agent_class), body.agent_class, plane.policy)
@@ -658,8 +753,61 @@ def create_app(
                 raise HTTPException(409, "the proposal changed since it was reviewed; review it again")
             return out
 
-        p = write_policy(mutate, caller.name)
+        p = write_policy(mutate, caller.name, reason=reason, step_up=True)
         return {"policy_version": p.version, "agent_class": body.agent_class, "mode": p.agents[body.agent_class].mode}
+
+    # --- API tokens: host mints; the node reloads (guarded) and revokes (not guarded) ---
+
+    @app.post("/v1/tokens/reload")
+    def tokens_reload(
+        body: TokensReloadBody = TokensReloadBody(),
+        caller: PepCaller = Depends(admin_writer("restart the broker to load the tokens file, or set AAB_ADMIN_WRITES=1")),
+    ) -> dict:
+        """Re-read AAB_TOKENS_FILE without a restart; a bad file is refused and the current set stays."""
+        path = app.state.tokens_path
+        if path is None:
+            raise HTTPException(409, "this node was not started with a tokens file (AAB_TOKENS_FILE); there is nothing to reload")
+        with tokens_lock:
+            try:
+                new = TokenStore.load(path)
+            except AuthConfigError as exc:
+                raise HTTPException(422, f"tokens file rejected; previous tokens still active: {exc}") from None
+            except yaml.YAMLError as exc:
+                mark = getattr(exc, "problem_mark", None)
+                where = f" (line {mark.line + 1})" if mark is not None else ""
+                # Not the parser's message: it quotes the offending line, which may hold a hash.
+                raise HTTPException(422, f"tokens file rejected; previous tokens still active: not valid YAML{where}") from None
+            except (OSError, UnicodeDecodeError) as exc:
+                raise HTTPException(422, f"tokens file rejected; previous tokens still active: cannot read it ({type(exc).__name__})") from None
+            if not new.entries:
+                raise HTTPException(422, "tokens file rejected; previous tokens still active: it lists no tokens")
+            old = {e.name: e for e in app.state.tokens.entries}
+            fresh = {e.name: e for e in new.entries}
+            detail = {
+                "added": sorted(set(fresh) - set(old)),
+                "removed": sorted(set(old) - set(fresh)),
+                "changed": sorted(n for n in set(old) & set(fresh) if old[n] != fresh[n]),
+                "count": len(fresh),
+            }
+            # Record first, then swap: no token set is ever active without its record.
+            rec = plane.record_tokens_reload(actor=caller.name, reason=body.reason.strip(), detail=detail)
+            app.state.tokens = new
+            for gone in [n for n in app.state.token_last_used if n not in fresh]:
+                app.state.token_last_used.pop(gone, None)
+        return {**detail, "recorded": rec["decision_id"]}
+
+    @app.post("/v1/tokens/{name}/revoke")
+    def token_revoke(name: str, body: TokenRevokeBody = TokenRevokeBody(), caller: PepCaller = Depends(role("operator"))) -> dict:
+        """Revoke a token now (an emergency, so not behind AAB_ADMIN_WRITES); step-up required."""
+        reason = check_step_up(caller, body.step_up)
+        entry = app.state.tokens.get(name) if len(name) <= 100 else None
+        if entry is None:
+            raise HTTPException(404, "no such token")
+        try:
+            rec = plane.revoke_token(actor=caller.name, name=entry.name, fingerprint=entry.fingerprint, roles=entry.roles, reason=reason, step_up=True)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"revoked": entry.name, "recorded": rec["decision_id"], "own_token": entry.name == caller.name}
 
     # --- the console (static files, same origin) ------------------------------
 
@@ -694,7 +842,8 @@ def app_from_env() -> FastAPI:
         ledger.add_listener(siem)
     broker = CredentialBroker(backend_from_env())
     plane = ControlPlane(Path(os.environ["AAB_POLICY"]), ledger, key, broker, hold_advisor=advisor_from_env())
-    tokens = TokenStore.load(os.environ["AAB_TOKENS_FILE"])
+    tokens_path = os.environ["AAB_TOKENS_FILE"]
+    tokens = TokenStore.load(tokens_path)
     from .federation import federation_router  # Phase 3 endpoints
 
     return create_app(
@@ -705,4 +854,5 @@ def app_from_env() -> FastAPI:
         console_dir=os.environ.get("AAB_CONSOLE_DIR") or None,
         console_idle_s=parse_idle_minutes(os.environ.get("AAB_CONSOLE_IDLE_MINUTES")),
         console_origins=parse_origins(os.environ.get("AAB_CONSOLE_ORIGINS")),
+        tokens_path=tokens_path,
     )
