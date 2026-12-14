@@ -4,7 +4,12 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased
+## 0.4.0 — 2026-12-14 — instance names tied to keys; responder role; one binding per class
+
+A minor version: two changes can refuse what 0.3.1 accepted (a second key using an instance
+name another key used first, and a policy listing one identity binding under two classes),
+so read the upgrade notes below before upgrading. On first start the node rebuilds its
+instance-owner table once from the ledger.
 
 ### Security
 
