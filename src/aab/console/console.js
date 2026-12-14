@@ -21,6 +21,9 @@ const P = {
   freezes: "/v1/freezes",
   peps: "/v1/peps",
   tokens: "/v1/tokens",
+  tokensReload: "/v1/tokens/reload",
+  tokenRevoke: "/v1/tokens/{name}/revoke",
+  release: "/v1/instances/release",
   ledgerExport: "/v1/ledger/export",
   ledgerVerify: "/v1/ledger/verify",
   proposeApply: "/v1/policy/propose/apply",
@@ -61,14 +64,17 @@ const SESSION = KIT.createSession({ onIdle: idleSignOut });
 let ME = null;
 
 const CAPS = {
-  operator: ["feed", "policy", "stats", "freeze", "reload", "propose", "apply", "enroll", "discover", "verify", "export", "esc-view", "tokens", "peps", "quarantine"],
-  auditor: ["feed", "policy", "stats", "verify", "export", "peps", "quarantine"],
+  operator: ["feed", "policy", "stats", "freeze", "reload", "propose", "apply", "enroll", "discover", "verify", "export", "esc-view", "tokens", "peps", "quarantine", "release", "revoke", "tokens-reload"],
+  auditor: ["feed", "policy", "stats", "verify", "export", "peps", "quarantine", "tokens"],
   approver: ["approve", "esc-view"]
 };
 const NEED = {
   freeze: "operator", reload: "operator", propose: "operator", apply: "operator", enroll: "operator", discover: "operator",
-  tokens: "operator", approve: "approver", verify: "operator or auditor", export: "operator or auditor", feed: "operator or auditor"
+  tokens: "operator or auditor", approve: "approver", verify: "operator or auditor", export: "operator or auditor", feed: "operator or auditor",
+  release: "operator", revoke: "operator", "tokens-reload": "operator"
 };
+// The server's step-up rule (aab/server.py check_step_up): the reason is 8 to 500 characters after trimming.
+const STEP_UP_MIN = 8, STEP_UP_MAX = 500;
 const can = (cap) => !!ME && ME.roles.some((r) => (CAPS[r] || []).includes(cap));
 const gate = (cap) => (can(cap) ? "" : `disabled title="Needs the ${NEED[cap] || cap} role"`);
 
@@ -813,7 +819,7 @@ function viewAgents() {
         <div><div class="eyebrow mb8">Bound identities</div><div class="stack-sm">${(a.identities || []).map((i) => `<span class="mono small wrap-any">${esc(i)}</span>`).join("") || '<span class="muted sm">None</span>'}</div></div>
         ${(a.versions || []).length ? `<div><div class="eyebrow mb8">Pinned versions</div><div class="stack-sm">${a.versions.map((v) => `<span class="mono small wrap-any">${esc(v)}</span>`).join("")}</div></div>` : ""}
         ${allInst.length ? `<div class="table-wrap"><table><thead><tr><th>Instance seen recently</th><th>State</th><th></th></tr></thead><tbody>${allInst.map((i) => `<tr><td class="mono">${esc(i)}</td><td>${isFrozenInstance(i) || classFrozen ? chip("frozen", "frozen") : chip("allow", "active")}</td>
-          <td class="right"><button class="btn" type="button" data-replay="${esc(i)}" ${gate("feed")}>Replay</button> <button class="btn bad" type="button" data-freeze-inst="${esc(i)}" ${gate("freeze")}>${isFrozenInstance(i) ? "Unfreeze" : "Freeze"}</button></td></tr>`).join("")}</tbody></table></div>`
+          <td class="right"><button class="btn" type="button" data-replay="${esc(i)}" ${gate("feed")}>Replay</button> <button class="btn bad" type="button" data-freeze-inst="${esc(i)}" ${gate("freeze")}>${isFrozenInstance(i) ? "Unfreeze" : "Freeze"}</button>${can("release") ? ` <button class="btn" type="button" data-release="${esc(i)}">Release name</button>` : ""}</td></tr>`).join("")}</tbody></table></div>`
           : `<p class="muted sm m0">No instance of this class appears in the records loaded in this session.</p>`}
       </div></section>
     </div>
@@ -1002,17 +1008,105 @@ function viewAccess() {
     <tbody>${peps.map((p) => `<tr><td><b>${esc(p.name)}</b></td><td class="mono">${p.last_decision_at ? esc(utcFull(p.last_decision_at)) : '<span class="muted">none yet</span>'}</td><td class="num">${fmt(p.decisions_24h)}</td>
       <td>${p.outages_24h ? chip("escalate", `${p.outages_24h} journaled, reported on recovery`) : chip("allow", "none")}</td></tr>`).join("")}</tbody></table>`
     : `<p class="muted sm m0">No enforcement point has a token yet.</p>`}</div></section>
-  <section class="panel"><header><h2>API tokens</h2>${api("GET /v1/tokens")}</header><div class="body table-wrap">${!can("tokens") ? `<p class="muted sm m0">Only operators can list tokens.</p>` : !S.tokens ? loadingOr("tokens", "the tokens") : `<table>
-    <thead><tr><th>Name</th><th>Roles</th><th>Stored as</th><th>Last used</th></tr></thead>
-    <tbody>${S.tokens.map((t) => `<tr><td><b>${esc(t.name)}</b>${t.name === ME.name ? ' <span class="muted small">(you)</span>' : ""}</td><td>${(t.roles || []).map((r) => `<span class="tag">${esc(r)}</span>`).join(" ")}</td><td class="mono">sha256:${esc(t.sha256_prefix)}…</td><td class="mono">${t.last_used_at ? esc(utcFull(t.last_used_at)) : '<span class="muted">not since the broker started</span>'}</td></tr>`).join("")}</tbody></table>
-    <p class="hint m0 mt8">Only hashes are stored. A token is shown once, when it is created on the node.</p>`}</div></section>
+  ${tokensPanel()}
   <section class="panel"><header><h2>What each role can do</h2></header><div class="body table-wrap"><table>
     <thead><tr><th>Role</th><th>Can</th></tr></thead><tbody>
-    <tr><td><span class="tag">operator</span></td><td>Freeze and unfreeze, reload policy, review and apply proposed grants, enroll agents, watch decisions, verify the ledger, run discovery. Cannot approve.</td></tr>
+    <tr><td><span class="tag">operator</span></td><td>Freeze and unfreeze, reload policy, review and apply proposed grants, enroll agents, release instance names, list and revoke tokens, reload the tokens file, watch decisions, verify the ledger, run discovery. Cannot approve. Unfreeze, apply, release and revoke ask for the token again and a reason.</td></tr>
     <tr><td><span class="tag">approver</span></td><td>See and decide approval requests. Nothing else.</td></tr>
-    <tr><td><span class="tag">auditor</span></td><td>Read decisions, replay, verify and export the ledger, read quarantine. Changes nothing.</td></tr>
-    <tr><td><span class="tag">pep</span></td><td>Ask for decisions, redeem brokered credentials, report outages. Never used by a person.</td></tr>
+    <tr><td><span class="tag">auditor</span></td><td>Read decisions, replay, verify and export the ledger, list tokens, read quarantine. Changes nothing.</td></tr>
+    <tr><td><span class="tag">pep</span></td><td>Ask for decisions, redeem brokered credentials, report outages. A machine role: never used by a person, cannot sign in here.</td></tr>
+    <tr><td><span class="tag">responder</span></td><td>Freeze, and lift only a freeze a responder placed (an automated responder such as AgentXDR). A machine role: cannot sign in here.</td></tr>
     </tbody></table></div></section>`;
+}
+
+function tokenState(t) {
+  if (t.revoked) return chip("deny", "revoked");
+  if (t.expired) return chip("deny", "expired");
+  return chip("allow", "active");
+}
+function tokensPanel() {
+  const writes = ME.admin_writes;
+  const actions = can("tokens") ? `<button class="btn" type="button" data-tokens-reload ${can("tokens-reload") ? (writes ? "" : 'disabled title="Needs AAB_ADMIN_WRITES=1 on the node"') : gate("tokens-reload")}>Reload tokens file</button>${api("POST /v1/tokens/reload")}` : "";
+  if (!can("tokens")) return `<section class="panel"><header><h2>API tokens</h2>${api("GET /v1/tokens")}</header><div class="body"><p class="muted sm m0">Only operators and auditors can list tokens.</p></div></section>`;
+  const list = S.tokens;
+  const rows = !list ? loadingOr("tokens", "the tokens") : `<table>
+    <thead><tr><th>Name</th><th>Roles</th><th>Expires</th><th>State</th><th>Last used</th><th></th></tr></thead>
+    <tbody>${list.map((t) => `<tr><td><b>${esc(t.name)}</b>${t.name === ME.name ? ' <span class="muted small">(you)</span>' : ""}${t.machine ? '<span class="sub">machine token</span>' : ""}
+      ${(t.freezes || []).length ? `<span class="sub">Freezes in place: ${t.freezes.map((f) => `<span class="mono">${esc(f.agent_class || f.agent_instance)}</span>${f.reason ? ` (${esc(f.reason)})` : ""}`).join(", ")}</span>` : t.freezes ? '<span class="sub">No freezes in place</span>' : ""}</td>
+      <td>${(t.roles || []).map((r) => `<span class="tag">${esc(r)}</span>`).join(" ")}</td>
+      <td class="mono">${t.expires_at ? esc(utcFull(t.expires_at)) : '<span class="muted">never</span>'}</td>
+      <td>${tokenState(t)}${t.revoked && t.revoked_by ? `<span class="sub">by ${esc(t.revoked_by)}${t.revoked_at ? " · " + esc(utcFull(t.revoked_at)) : ""}</span>` : ""}</td>
+      <td class="mono">${t.last_used_at ? esc(utcFull(t.last_used_at)) : '<span class="muted">not since the node started</span>'}</td>
+      <td class="right">${t.revoked ? "" : `<button class="btn bad" type="button" data-revoke="${esc(t.name)}" ${gate("revoke")}>Revoke</button>`}</td></tr>`).join("")}</tbody></table>`;
+  return `<section class="panel"><header><h2>API tokens</h2><div class="row">${actions}${api("GET /v1/tokens")}</div></header><div class="body table-wrap flow">${rows}
+    <div id="tokens-slot"></div>
+    <p class="hint m0">Tokens are minted on the node (<span class="mono">aab token create</span>) and stored only as hashes; the console never shows or creates one. Revoking takes effect at once and survives a restart. Last use is kept in memory since the node started.
+      This node ${writes ? "allows admin writes, so the tokens file can be reloaded from here" : "does not allow admin writes (AAB_ADMIN_WRITES), so reload the tokens file by restarting the node; revoking still works"}.</p></div></section>`;
+}
+
+/* ---------- step-up: the caller's own token again plus a reason, checked by the node ---------- */
+let STEP = null;
+function stepUpModal(o) {
+  STEP = o;
+  overlay(`<div class="scrim" data-close></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="su-h">
+    <header><h2 id="su-h">${esc(o.title)}</h2><button class="close" type="button" data-close aria-label="Close">×</button></header>
+    <form class="content" id="stepup-form" autocomplete="off" novalidate>
+      <p class="m0 sm">${o.what}</p>
+      <div class="field"><label for="su-reason">Reason for the ledger</label><textarea id="su-reason" maxlength="${STEP_UP_MAX}"></textarea>
+        <span class="hint">${STEP_UP_MIN} to ${STEP_UP_MAX} characters, recorded with your name in a signed record.</span></div>
+      <div class="field"><label for="su-token">Re-enter your token</label><input type="password" id="su-token" autocomplete="off" spellcheck="false">
+        <span class="hint">Your own token again. The node checks it for this change only; it is not kept.</span></div>
+      <p class="error m0" id="su-err" role="alert" hidden></p>
+    </form>
+    <footer><button class="btn" type="button" data-close>Cancel</button><button class="btn ${o.danger ? "bad" : "primary"}" type="button" data-stepup-go>${esc(o.confirm)}</button></footer></div>`);
+}
+async function stepUpGo() {
+  const tokEl = $("su-token"), reasonEl = $("su-reason"), er = $("su-err"), btn = document.querySelector("[data-stepup-go]");
+  if (!STEP || !tokEl || !reasonEl) return;
+  const token = tokEl.value.trim();
+  tokEl.value = ""; // never left in the page, whatever happens next
+  const reason = reasonEl.value.trim();
+  const fail = (msg) => { er.textContent = msg; er.hidden = false; };
+  if (reason.length < STEP_UP_MIN || reason.length > STEP_UP_MAX) { fail(`Give a reason of ${STEP_UP_MIN} to ${STEP_UP_MAX} characters.`); return; }
+  if (!token) { fail("Re-enter your token to confirm this change."); tokEl.focus(); return; }
+  const step = STEP;
+  if (btn) btn.disabled = true;
+  try {
+    await step.run({ token, reason });
+    if (STEP === step) closeOverlay();
+  } catch (e) {
+    if (e.kind === "auth" || !$("su-err")) return;
+    fail(e.kind === "forbidden" && e.cli ? `${e.message}. On the node: ${e.cli}` : e.message);
+    if (btn) btn.disabled = false;
+    $("su-token").focus();
+  }
+}
+async function revokeToken(name, su) {
+  const r = await call("POST", fillPath(P.tokenRevoke, { name }), { body: { step_up: su } });
+  if (r.own_token) { signOut("You revoked your own token. Sign in with another one."); return; }
+  await L.tokens();
+  closeOverlay(); render();
+  toast(`${name} is revoked. Calls with it are refused from now on.`);
+}
+async function releaseInstance(inst, su) {
+  const r = await call("POST", P.release, { body: { agent_instance: inst, step_up: su } });
+  closeOverlay(); render();
+  toast(`${inst} is released (record ${r.decision_id || r.seq}). Its next verified use owns the name.`);
+}
+async function reloadTokens() {
+  const slot = $("tokens-slot");
+  try {
+    const r = await call("POST", P.tokensReload, { body: {} });
+    await L.tokens(); render();
+    const part = (label, xs) => (xs && xs.length ? ` ${label}: ${xs.join(", ")}.` : "");
+    toast(r.unchanged
+      ? `Tokens file unchanged: ${r.count} tokens, nothing recorded.`
+      : `Tokens file reloaded: ${r.count} tokens.${part("Added", r.added)}${part("Removed", r.removed)}${part("Changed", r.changed)}`);
+  } catch (e) {
+    if (e.kind === "auth") return;
+    const el = $("tokens-slot") || slot;
+    if (el) el.innerHTML = e.kind === "forbidden" && e.cli ? cliNotice(e, "Reloading the tokens file") : `<div class="notice bad">${esc(e.message)}</div>`;
+  }
 }
 
 /* ---------- overlays ---------- */
@@ -1022,7 +1116,7 @@ function overlay(html) {
   const f = o.querySelector("input, textarea, [data-close].close, button");
   if (f) f.focus();
 }
-function closeOverlay() { $("overlay").innerHTML = ""; }
+function closeOverlay() { $("overlay").innerHTML = ""; STEP = null; }
 function enrollModal() {
   overlay(`<div class="scrim" data-close></div><div class="modal" role="dialog" aria-modal="true" aria-labelledby="enroll-h">
     <header><h2 id="enroll-h">Enroll an agent</h2><button class="close" type="button" data-close aria-label="Close">×</button></header>
@@ -1040,26 +1134,30 @@ function tokenModal() {
     <header><h2 id="tok-h">Create a token</h2><button class="close" type="button" data-close aria-label="Close">×</button></header>
     <div class="content">
       <div class="field"><label for="tok-name">Name</label><input type="text" id="tok-name" placeholder="jane-approver" autocomplete="off"><span class="hint">The ledger records this name as the person who acted. Give each person their own token.</span></div>
-      <div class="field"><span class="label">Roles</span><div class="checks">${["approver", "operator", "auditor", "pep"].map((r, i) => `<label><input type="checkbox" id="tok-${r}" ${i === 0 ? "checked" : ""}> ${r}</label>`).join("")}</div></div>
+      <div class="field"><span class="label">Roles</span><div class="checks">${TOKEN_ROLES.map((r, i) => `<label><input type="checkbox" id="tok-${r}" ${i === 0 ? "checked" : ""}> ${r}</label>`).join("")}</div></div>
+      <div class="field"><label for="tok-exp">Expires after</label><input type="text" id="tok-exp" placeholder="90d" autocomplete="off" maxlength="25"><span class="hint">A lifetime such as 90d or 12h, or a UTC time such as 2027-01-01T00:00:00Z. Empty: no expiry.</span></div>
       <div class="field"><span class="label">Run on the node</span><pre class="cmd" id="tok-cmd"></pre>
-        <span class="hint">Tokens are created on the node itself, so a stolen console session cannot mint new credentials. The token prints once; restart the broker to load it.</span></div>
+        <span class="hint">Tokens are created on the node itself, so a stolen console session cannot mint new credentials. The token prints once; load it with <span class="mono">aab token reload</span> (or Reload tokens file here, where admin writes are on) or a restart.</span></div>
     </div>
     <footer><button class="btn primary" type="button" data-close>Done</button></footer></div>`);
   updTokenCmd();
 }
+const TOKEN_ROLES = ["approver", "operator", "auditor", "pep", "responder"];
 function updTokenCmd() {
   const n = (($("tok-name") || {}).value || "").replace(/[^a-z0-9-]/gi, "");
-  const roles = ["approver", "operator", "auditor", "pep"].filter((r) => $("tok-" + r) && $("tok-" + r).checked);
+  const roles = TOKEN_ROLES.filter((r) => $("tok-" + r) && $("tok-" + r).checked);
+  const exp = (($("tok-exp") || {}).value || "").replace(/[^0-9A-Za-z:.+-]/g, "");
   const el = $("tok-cmd");
-  if (el) el.textContent = `aab token create ${n || "NAME"} --roles ${roles.join(",") || "ROLE"}`;
+  if (el) el.textContent = `aab token create ${n || "NAME"} --roles ${roles.join(",") || "ROLE"}${exp ? " --expires " + exp : ""}`;
 }
 function cliNotice(e, what) {
   return `<div class="notice warn"><b>${esc(what)} runs on the node.</b><span>${esc(e.message)}</span>${e.cli ? `<pre class="cmd">${esc(e.cli)}</pre>` : ""}</div>`;
 }
 
 /* ---------- actions ---------- */
-async function doFreeze(target, isClass, unfreeze, reason) {
-  const body = isClass ? { agent_class: target, reason } : { agent_instance: target, reason };
+async function doFreeze(target, isClass, unfreeze, reason, su) {
+  const body = isClass ? { agent_class: target } : { agent_instance: target };
+  if (su) body.step_up = su; else body.reason = reason;
   await call("POST", unfreeze ? P.unfreeze : P.freeze, { body });
   await L.freezes();
   closeOverlay();
@@ -1068,6 +1166,16 @@ async function doFreeze(target, isClass, unfreeze, reason) {
 }
 function freezeForm(target, isClass) {
   const frozen = isClass ? isFrozenClass(target) : isFrozenInstance(target);
+  if (frozen) {
+    // Lifting a freeze is a person's destructive change: the node asks for a step-up.
+    stepUpModal({
+      title: `Unfreeze ${target}`,
+      what: `${isClass ? "Every instance of " : ""}<span class="mono">${esc(target)}</span> is decided normally again from its next request.`,
+      confirm: "Unfreeze", danger: false,
+      run: (su) => doFreeze(target, isClass, true, su.reason, su)
+    });
+    return;
+  }
   const slot = $("drawer-slot") || $("freeze-slot");
   if (!slot) return;
   slot.innerHTML = `<div class="inline-confirm"><label for="fr-reason">${frozen ? "Unfreeze" : "Freeze"} ${isClass ? "every instance of " : ""}<span class="mono">${esc(target)}</span>. Reason for the ledger</label>
@@ -1135,7 +1243,7 @@ async function enroll() {
     out.innerHTML = e.kind === "forbidden" && e.cli ? cliNotice(e, "Enrolling") : `<p class="error m0">${esc(e.message)}</p>`; // 409: class exists or identity bound elsewhere; the server's detail says which
   }
 }
-async function applyProposal(k) {
+async function applyProposal(k, su) {
   const prop = S.proposals[k];
   if (!prop || !prop.proposal_digest) {
     S.applyPending = null;
@@ -1145,14 +1253,17 @@ async function applyProposal(k) {
   }
   try {
     // The digest ties the apply to the exact proposal the operator reviewed.
-    const r = await call("POST", P.proposeApply, { body: { agent_class: k, proposal_digest: prop.proposal_digest } });
+    const r = await call("POST", P.proposeApply, { body: { agent_class: k, proposal_digest: prop.proposal_digest, step_up: su } });
     S.applyPending = null; delete S.proposals[k];
+    closeOverlay();
     await Promise.all([L.policy(), L.health()]);
     render();
     toast(`Policy ${r.policy_version} is active. ${k} is now enforced.`);
   } catch (e) {
     if (e.kind === "auth") return;
+    if (e.kind === "forbidden" && /^step-up /.test(e.message)) throw e; // shown in the step-up dialog
     S.applyPending = null;
+    closeOverlay();
     if (e.status === 409) {
       await loadProposal(k);
       const s409 = $("apply-slot");
@@ -1256,11 +1367,16 @@ async function signIn(token) {
     SESSION.end(); ME = null;
     showSignin(e.kind === "auth" ? "The broker did not accept this token."
       : e.kind === "cross-site" ? e.message
-      : e.kind === "forbidden" ? "This token belongs to an enforcement point or an automated responder. Sign in with an operator, approver or auditor token."
+      : e.kind === "forbidden" ? machineRoleMessage(e.message)
       : e.kind === "network" ? "Cannot reach the broker. Check that it is running." : e.message);
   } finally {
     btn.disabled = false; btn.textContent = "Sign in";
   }
+}
+function machineRoleMessage(detail) {
+  // The node names the machine role(s) in its refusal: "console sign-in refused: responder is a machine role; …".
+  const m = /^console sign-in refused: (.+?) is a machine role/.exec(detail || "");
+  return `This is a machine token${m ? ` (${m[1]})` : ""}, for an enforcement point or an automated responder such as AgentXDR, not for a person. Sign in with your own operator, approver or auditor token.`;
 }
 function showSignin(msg) {
   $("app").hidden = true; $("signin").hidden = false; closeOverlay();
@@ -1297,6 +1413,8 @@ document.addEventListener("submit", (ev) => {
     signIn(t);
   } else if (ev.target.id === "enroll-form") {
     ev.preventDefault(); enroll();
+  } else if (ev.target.id === "stepup-form") {
+    ev.preventDefault(); stepUpGo();
   }
 });
 document.addEventListener("click", (ev) => {
@@ -1336,7 +1454,24 @@ document.addEventListener("click", (ev) => {
   if (ds.propose) { S.proposals[ds.propose] = null; loadProposal(ds.propose); return; }
   if (ds.apply) { S.applyPending = ds.apply; render(); return; }
   if (ds.applyCancel !== undefined) { S.applyPending = null; render(); return; }
-  if (ds.applyGo) { applyProposal(ds.applyGo); return; }
+  if (ds.applyGo) {
+    const k = ds.applyGo;
+    stepUpModal({ title: `Apply and enforce ${k}`, what: `From now on, any <span class="mono">${esc(k)}</span> request outside the reviewed grant is <b>denied</b>.`, confirm: "Apply and enforce", danger: false, run: (su) => applyProposal(k, su) });
+    return;
+  }
+  if (ds.stepupGo !== undefined) { stepUpGo(); return; }
+  if (ds.release) {
+    const inst = ds.release;
+    stepUpModal({ title: `Release ${inst}`, what: `Frees the instance name <span class="mono">${esc(inst)}</span> from the identity that first used it. Its next verified, bound use owns it. Use this when the wrong agent took the name.`, confirm: "Release name", danger: true, run: (su) => releaseInstance(inst, su) });
+    return;
+  }
+  if (ds.revoke) {
+    const name = ds.revoke;
+    const own = ME && name === ME.name;
+    stepUpModal({ title: `Revoke ${name}`, what: `Every call with <b>${esc(name)}</b> is refused from now on, on this node, also after a restart. A new token minted on the node under the same name works.${own ? " <b>This is your own token: you will be signed out.</b>" : ""}`, confirm: "Revoke token", danger: true, run: (su) => revokeToken(name, su) });
+    return;
+  }
+  if (ds.tokensReload !== undefined) { reloadTokens(); return; }
   if (ds.reload !== undefined) { reloadPolicy(); return; }
   if (ds.verify !== undefined) { runVerify(); return; }
   if (ds.export !== undefined) { exportLedger(); return; }
@@ -1359,7 +1494,8 @@ document.addEventListener("change", (ev) => {
   if (id.startsWith("tok-")) updTokenCmd();
 });
 document.addEventListener("input", (ev) => {
-  if (ev.target.id === "tok-name") updTokenCmd();
+  if (ev.target.id === "tok-name" || ev.target.id === "tok-exp") updTokenCmd();
+  if (ev.target.id === "su-reason" || ev.target.id === "su-token") { const er = $("su-err"); if (er) er.hidden = true; }
   if (ev.target.id && ev.target.id.startsWith("note-")) { const er = $("err-" + ev.target.id.slice(5)); if (er) er.hidden = true; }
 });
 document.addEventListener("keydown", (ev) => {

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Iterable
+from typing import Iterable, Optional
 
 from .attribution import unverified_label
 from .engine import REASONS
@@ -199,10 +199,41 @@ def peps_view(pep_token_names: Iterable[str], decisions: Iterable[tuple], outage
     return {"peps": [peps[n] for n in sorted(peps)]}
 
 
-def tokens_view(entries: Iterable, last_used: dict[str, str]) -> dict:
-    return {
-        "tokens": [
-            {"name": e.name, "roles": sorted(e.roles), "sha256_prefix": e.sha256.hex()[:8], "last_used_at": last_used.get(e.name)}
-            for e in entries
-        ]
-    }
+def tokens_view(
+    entries: Iterable,
+    last_used: dict[str, str],
+    *,
+    revoked: Optional[dict[str, dict]] = None,
+    now: Optional[datetime] = None,
+    freezes: Optional[dict] = None,
+) -> dict:
+    """API tokens: names, roles, expiry, revocation and last use; never a hash or any part of one.
+
+    ``last_used_at`` is kept in memory and starts empty when the node starts. ``freezes`` (from
+    :func:`freezes_view`) adds, to each responder token, the current freezes it placed.
+    """
+    revoked = revoked or {}
+    mine: dict[str, list] = {}
+    for kind, field in (("classes", "agent_class"), ("instances", "agent_instance")):
+        for f in (freezes or {}).get(kind, []):
+            if f.get("by"):
+                mine.setdefault(f["by"], []).append({field: f[field], "reason": f.get("reason", ""), "at": f.get("at")})
+    rows = []
+    for e in entries:
+        exp = getattr(e, "expires_at", None)
+        rev = revoked.get(e.fingerprint)
+        row = {
+            "name": e.name,
+            "roles": sorted(e.roles),
+            "machine": not (set(e.roles) & {"operator", "approver", "auditor"}),
+            "expires_at": exp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if exp else None,
+            "expired": bool(exp and now and now >= exp),
+            "revoked": rev is not None,
+            "revoked_at": rev.get("at") if rev else None,
+            "revoked_by": rev.get("by") if rev else None,
+            "last_used_at": last_used.get(e.name),
+        }
+        if freezes is not None and "responder" in e.roles:
+            row["freezes"] = mine.get(e.name, [])
+        rows.append(row)
+    return {"tokens": rows}

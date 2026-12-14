@@ -269,13 +269,51 @@ Public: `GET /health`, `GET /.well-known/aab-node.json`, `POST /v1/decisions/ver
 | Role | Endpoints |
 | --- | --- |
 | any role | `GET /v1/whoami` |
-| `operator`, `approver`, `auditor` | `POST /v1/console/signin`, `POST /v1/console/signout` (signed `aab.console.*` control records) |
+| `operator`, `approver`, `auditor` | `POST /v1/console/signin`, `POST /v1/console/signout` (signed `aab.console.*` control records); a token with none of these roles is refused sign-in with 403 naming its machine role |
 | `pep` | `POST /v1/decide`, `/v1/credentials/redeem`, `/v1/observations`, `/v1/outages`; `GET /v1/federation/reputation`, `/v1/federation/directory` |
 | `attest_x509` | (with `pep`) may present X.509-SVIDs it verified over mTLS |
-| `operator` | freeze/unfreeze, `POST /v1/instances/release`, `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents` and `POST /v1/policy/propose/apply` |
-| `auditor` | feed, `GET /v1/feed/stream` (SSE), replay, records, ledger verify, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/ledger/export` |
+| `operator` | `POST /v1/freeze`, `POST /v1/unfreeze` (step-up), `POST /v1/instances/release` (step-up), `POST /v1/tokens/{name}/revoke` (step-up), `POST /v1/policy/reload`, `GET /v1/policy/propose`, feed/replay/records/ledger verify, `POST /v1/federation/discover`, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export`; with `AAB_ADMIN_WRITES=1`, `POST /v1/agents`, `POST /v1/policy/propose/apply` (step-up) and `POST /v1/tokens/reload` |
+| `auditor` | feed, `GET /v1/feed/stream` (SSE), replay, records, ledger verify, federation quarantine; `GET /v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/export` |
 | `approver` | `GET /v1/escalations[/{id}]`, `POST …/approve`, `POST …/reject` |
-| `responder` | `POST /v1/freeze`; `POST /v1/unfreeze` only for a freeze a responder made (403 otherwise) |
+| `responder` | `POST /v1/freeze`; `POST /v1/unfreeze` only for a freeze a responder made (403 otherwise); no step-up (a machine contract), for a token holding `responder` alone; a token that also holds `operator` acts as an operator and steps up to unfreeze (403 `step-up required: … a machine caller such as AgentXDR must use a responder-only token …` without one) |
+
+**Step-up.** A person's destructive change (the routes marked step-up above) carries
+`"step_up": {"token": "<the caller's own token, re-entered>", "reason": "<typed reason>"}` in
+its JSON body, checked on that request by one helper (`check_step_up` in `server.py`): the
+re-entered token must hash to the same stored entry as the `Authorization` bearer (constant
+time; any other token, valid or not, is refused) and the reason must be 8 to 500 characters
+after trimming. No `step_up`: 403 with a detail starting `step-up required`; a wrong token or bad
+reason: 403 starting `step-up refused`. The reason goes into the signed control record with
+`"step_up": true`; the re-entered token is never stored or logged. A `reason` field sent
+alongside must match it (422 otherwise). An unfreeze by a token holding `operator` without
+`step_up` gets a detail that also says a machine caller such as AgentXDR must use a
+responder-only token.
+
+**Token lifecycle.** Tokens are minted only on the host (`aab token create`, optional
+`--expires`), each entry optionally carrying `expires_at` (RFC 3339 UTC). An expired token answers
+401 `token expired at …`. `POST /v1/tokens/{name}/revoke` appends an `aab.token.revoke` control
+record naming the token, the actor, the reason and a fingerprint (a domain-separated SHA-256 of the
+token's stored hash, never the hash itself); the node replays these records at start, so a
+revocation survives a restart without the tokens file being writable, and a revoked token answers
+401 `token revoked`. A token minted again under the same name has a new hash and works. Revoke is
+an emergency action, so it is not behind `AAB_ADMIN_WRITES`; a token may revoke itself.
+Responses that outlive their request re-check the caller's token (`caller_ended` in `server.py`:
+same name and stored hash still in the loaded set, not revoked, not expired, still holding a
+reading role): `GET /v1/feed/stream` before every batch and at least every 0.5 s while idle,
+ending with `event: end` and `data: {"reason": …}`; `GET /v1/ledger/export` every 1000 records
+and at least every 0.5 s, ending with a last line `{"export_aborted": …}` that is not a record.
+`POST /v1/tokens/reload` re-reads `AAB_TOKENS_FILE` and swaps the set only after recording an
+`aab.tokens.reload` control record (added, removed and changed names, and the count); a reload that
+changes nothing records nothing, keeps the current set and answers `"unchanged": true`,
+`"recorded": null`. A file that does not parse, fails validation (`TokenStore.load` turns a value
+YAML cannot build, or a wrongly typed field, into `AuthConfigError` without quoting the file) or
+lists no tokens is refused (422) and the current set stays; `aab serve` refuses it at start with
+one line. Token names may not contain `/`, control characters, or leading or trailing whitespace
+(`token_name_problem` in `auth.py`, checked at load and by `aab token create`).
+`GET /v1/tokens` returns names, roles, `machine`, `expires_at`, `expired`, `revoked` (with
+`revoked_at`, `revoked_by`), `last_used_at` (kept in memory since the node started), each
+responder token's current `freezes`, and the node's `admin_writes` and `reloadable`; never a
+hash or part of one.
 
 The console is static files served at `/console` (no token needed to load them; every data call
 it makes carries the signed-in token). Its responses carry a `default-src 'self'` CSP with no

@@ -29,6 +29,11 @@ def H(tok):
     return {"Authorization": f"Bearer {tok}"}
 
 
+def SU(tok="op", reason="reviewed with the team"):
+    """A step-up: the caller's own token re-entered, and a typed reason."""
+    return {"step_up": {"token": tok, "reason": reason}}
+
+
 def _doc(research: Agent, writer: Agent) -> dict:
     return {
         "policy_version": "test.1",
@@ -158,7 +163,8 @@ def test_freezes(env):
     body = c.get("/v1/freezes", headers=H("aud")).json()
     assert [(i["agent_instance"], i["reason"], i["by"]) for i in body["instances"]] == [("research-1", "odd deletes", "oncall")]
     assert body["classes"][0]["agent_class"] == "writer" and body["classes"][0]["at"].endswith("Z")
-    c.post("/v1/unfreeze", json={"agent_instance": "research-1"}, headers=H("op"))
+    assert c.post("/v1/unfreeze", json={"agent_instance": "research-1"}, headers=H("op")).status_code == 403
+    assert c.post("/v1/unfreeze", json={"agent_instance": "research-1", **SU()}, headers=H("op")).status_code == 200
     assert c.get("/v1/freezes", headers=H("aud")).json()["instances"] == []
 
 
@@ -172,17 +178,21 @@ def test_peps(env):
     assert p["last_decision_at"].endswith("Z")
 
 
-def test_tokens_operator_only_and_no_hashes(env):
+def test_tokens_operator_or_auditor_and_no_hashes(env):
     c = env["client"]
-    assert c.get("/v1/tokens", headers=H("aud")).status_code == 403
+    assert c.get("/v1/tokens", headers=H("appr")).status_code == 403
+    assert c.get("/v1/tokens", headers=H("pep")).status_code == 403
+    assert c.get("/v1/tokens", headers=H("aud")).status_code == 200
     r = c.get("/v1/tokens", headers=H("op"))
     rows = {t["name"]: t for t in r.json()["tokens"]}
     assert set(rows) == {"gateway", "oncall", "alice", "auditor"}
     full = hashlib.sha256(b"op").hexdigest()
-    assert rows["oncall"]["sha256_prefix"] == full[:8] and full not in r.text
+    assert full[:8] not in r.text and "sha256" not in r.text
+    assert rows["oncall"]["expires_at"] is None and rows["oncall"]["revoked"] is False
+    assert rows["gateway"]["machine"] is True and rows["oncall"]["machine"] is False
     assert rows["oncall"]["roles"] == ["operator"]
     assert rows["oncall"]["last_used_at"].endswith("Z") and rows["gateway"]["last_used_at"].endswith("Z")
-    assert rows["alice"]["last_used_at"] is None
+    assert rows["alice"]["last_used_at"].endswith("Z")  # its refused GET above still authenticated
 
 
 def test_export_is_ndjson_in_seq_order(env):
@@ -240,7 +250,7 @@ def test_failed_activation_restores_the_file(env, monkeypatch):
     c, plane, pol = env["app"](admin_writes=True), env["plane"], env["tmp"] / "policy.yaml"
     before = pol.read_text()
 
-    def boom(_actor):
+    def boom(_actor, **_kw):
         raise ValueError("dev credentials are disabled")
 
     monkeypatch.setattr(plane, "reload_policy", boom)
@@ -253,7 +263,7 @@ ZERO = "sha256:" + "0" * 64
 
 def test_apply_proposal(env):
     c, plane = env["app"](admin_writes=True), env["plane"]
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c)}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c), **SU()}, headers=H("op"))
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["mode"] == "enforce" and body["policy_version"] != "test.1"
@@ -262,14 +272,14 @@ def test_apply_proposal(env):
     assert view["agents"]["writer"]["mode"] == "enforce"
     # Merged into the existing grant: the observed capability is added, nothing is dropped.
     assert view["agents"]["writer"]["grant"]["capabilities"] == {"docs.read": ["get"], "docs.write": ["update"]}
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "nobody", "proposal_digest": ZERO}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "nobody", "proposal_digest": ZERO, **SU()}, headers=H("op"))
     assert r.status_code == 404
 
 
 def test_apply_needs_observed_activity(env):
     c = env["app"](admin_writes=True)
     c.post("/v1/agents", json={"agent_class": "triage", "identity": Agent("triage").did}, headers=H("op"))
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "triage", "proposal_digest": ZERO}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "triage", "proposal_digest": ZERO, **SU()}, headers=H("op"))
     assert r.status_code == 409 and "no observed activity" in r.json()["detail"]
 
 
@@ -300,12 +310,12 @@ def test_apply_refuses_a_proposal_other_than_the_reviewed_one(env):
     reviewed = _digest(c)
     env["decide"](env["agents"][1], capability="docs.delete", verb="delete")  # new activity after review
     before = pol.read_text()
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": reviewed}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": reviewed, **SU()}, headers=H("op"))
     assert r.status_code == 409 and "review it again" in r.json()["detail"]
     assert pol.read_text() == before and plane.policy.version == "test.1"
-    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": ZERO}, headers=H("op"))
+    r = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": ZERO, **SU()}, headers=H("op"))
     assert r.status_code == 409
-    assert c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": "nope"}, headers=H("op")).status_code == 422
+    assert c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": "nope", **SU()}, headers=H("op")).status_code == 422
 
 
 def test_digest_covers_the_merged_result(env):
@@ -403,7 +413,7 @@ def test_apply_keeps_every_safeguard(tmp_path):
     r, w, ghost = Agent("research", "research-1"), Agent("writer", "writer-1"), Agent("ghost")
     env = _build(tmp_path, (r, w, ghost), _merge_doc(r, w))
     c = env["app"](admin_writes=True)
-    res = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c)}, headers=H("op"))
+    res = c.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(c), **SU()}, headers=H("op"))
     assert res.status_code == 200, res.text
     g = yaml.safe_load((tmp_path / "policy.yaml").read_text())["agents"]["writer"]["grant"]
     assert g["capabilities"] == {"docs.write": ["update"], "docs.read": ["get"]}
@@ -426,7 +436,7 @@ def test_cli_and_api_write_identical_policy_files(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_call", lambda method, path, **kw: ca.request(method, path, headers=H("op"), **kw).json())
     cli.cmd_propose(argparse.Namespace(agent_class="writer", apply=True, policy=str(tmp_path / "cli" / "policy.yaml")))
     cb = b["app"](admin_writes=True)
-    assert cb.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(cb)}, headers=H("op")).status_code == 200
+    assert cb.post("/v1/policy/propose/apply", json={"agent_class": "writer", "proposal_digest": _digest(cb), **SU()}, headers=H("op")).status_code == 200
     assert (tmp_path / "cli" / "policy.yaml").read_text() == (tmp_path / "api" / "policy.yaml").read_text()
     assert a["plane"].policy.version == b["plane"].policy.version != "test.1"
 

@@ -98,6 +98,8 @@ class PepCaller:
 
     name: str
     roles: frozenset[str]
+    #: The stored hash of the token that authenticated this call (for a step-up check); never recorded.
+    token_sha256: Optional[bytes] = field(default=None, repr=False, compare=False)
 
 
 @dataclass
@@ -125,6 +127,10 @@ CONSOLE_SIGNIN_CAP = "aab.console.signin"
 CONSOLE_SIGNOUT_CAP = "aab.console.signout"
 LEDGER_EXPORT_CAP = "aab.ledger.export"
 CONSOLE_CAPS = frozenset({CONSOLE_SIGNIN_CAP, CONSOLE_SIGNOUT_CAP, LEDGER_EXPORT_CAP})
+#: Control record capabilities for API tokens. A revocation is enforced from the ledger: it is
+#: replayed at start, so it survives a restart without the host's tokens file being writable.
+TOKEN_REVOKE_CAP = "aab.token.revoke"
+TOKENS_RELOAD_CAP = "aab.tokens.reload"
 #: Scheme recorded for an owner an operator assigned on release.
 ASSIGNED_SCHEME = "assigned"
 
@@ -166,6 +172,8 @@ class EngineState:
     # ("agent_class" | "agent_instance", name). Only these may a responder lift.
     responder_frozen: set[tuple[str, str]] = field(default_factory=set)
     spend: dict[tuple[str, str, str], Decimal] = field(default_factory=dict)
+    # Revoked API tokens by fingerprint (aab.auth.token_fingerprint): {"name", "at", "by"}.
+    revoked_tokens: dict[str, dict] = field(default_factory=dict)
 
 
 class ControlPlane:
@@ -198,7 +206,7 @@ class ControlPlane:
 
     # --- policy -------------------------------------------------------------
 
-    def _activate(self, policy: Policy, actor: str) -> None:
+    def _activate(self, policy: Policy, actor: str, *, reason: str = "", step_up: bool = False) -> None:
         peers = parse_peers(policy.federation, policy.levels)
         verifier = IdentityVerifier(policy.identity, tuple(peers), base_dir=self.policy_path.parent)
         for a in policy.agents.values():
@@ -208,25 +216,31 @@ class ControlPlane:
                         f"agents.{a.agent_class}.credentials uses {m.ref} but dev credentials are disabled"
                         " (AAB_ALLOW_DEV_CREDENTIALS=1 for development only)"
                     )
+        body: dict[str, Any] = {
+            "action": {"capability": "aab.policy.activate", "verb": "activate"},
+            "policy_version": policy.version,
+            "detail": {"policy_digest": policy.digest, "agents": sorted(policy.agents)},
+            "human_actor": actor,
+        }
+        if reason:
+            body["reason"] = reason[:500]
+        if step_up:
+            body["step_up"] = True
         with self._lock:
             # Record first, then swap: if the ledger write fails, the previous
             # policy stays active and no policy is ever active without its record.
-            self.ledger.append(
-                "control",
-                {
-                    "action": {"capability": "aab.policy.activate", "verb": "activate"},
-                    "policy_version": policy.version,
-                    "detail": {"policy_digest": policy.digest, "agents": sorted(policy.agents)},
-                    "human_actor": actor,
-                },
-            )
+            self.ledger.append("control", body)
             self.policy, self.verifier, self.peers = policy, verifier, peers
         logger.info("policy %s activated (%s)", lg(policy.version), policy.digest)
 
-    def reload_policy(self, actor: str) -> Policy:
-        """Load and validate the policy file; on any error keep the current one."""
+    def reload_policy(self, actor: str, *, reason: str = "", step_up: bool = False) -> Policy:
+        """Load and validate the policy file; on any error keep the current one.
+
+        ``reason`` (a person's typed reason) and ``step_up`` (they re-entered their
+        token for this change) go into the activation record when given.
+        """
         policy = load_policy(self.policy_path)
-        self._activate(policy, actor)
+        self._activate(policy, actor, reason=reason, step_up=step_up)
         return policy
 
     def _rebuild_state(self) -> None:
@@ -241,6 +255,8 @@ class ControlPlane:
                 if key:
                     marker = ("agent_instance", inst) if inst else ("agent_class", cls)
                     _apply_freeze(st, bucket, key, marker, unfreeze=cap != "aab.freeze", responder=rec.get("role") == RESPONDER_ROLE)
+            elif cap == TOKEN_REVOKE_CAP and target.get("fingerprint"):
+                st.revoked_tokens[target["fingerprint"]] = {"name": target.get("token"), "at": rec.get("ts"), "by": rec.get("human_actor")}
         for subject, currency, day, month, amount in self.ledger.spend_rows():
             a = Decimal(amount)
             for pk in (f"day:{day}", f"month:{month}", "total"):
@@ -295,6 +311,7 @@ class ControlPlane:
         reason: str = "",
         unfreeze: bool = False,
         responder: bool = False,
+        step_up: bool = False,
     ) -> dict:
         """Freeze (or lift a freeze on) one instance or one class.
 
@@ -321,12 +338,14 @@ class ControlPlane:
             }
             if responder:
                 body["role"] = RESPONDER_ROLE
+            if step_up:
+                body["step_up"] = True
             rec = self.ledger.append("control", body)
             bucket = self.state.frozen_instances if agent_instance else self.state.frozen_classes
             _apply_freeze(self.state, bucket, agent_instance or agent_class, marker, unfreeze=unfreeze, responder=responder)
         return rec
 
-    def release_instance(self, *, actor: str, agent_instance: str, reason: str = "", owner: Optional[str] = None) -> dict:
+    def release_instance(self, *, actor: str, agent_instance: str, reason: str = "", owner: Optional[str] = None, step_up: bool = False) -> dict:
         """Free an instance name taken by the wrong agent (operator only).
 
         With ``owner`` (an identity subject) the name goes straight to that
@@ -341,18 +360,18 @@ class ControlPlane:
             if owner.startswith("unverified:") or self._stale_now(ASSIGNED_SCHEME, owner):
                 raise ValueError("owner must be an identity subject the current policy binds")
             target["owner"] = owner
+        body: dict[str, Any] = {
+            "action": {"capability": INSTANCE_RELEASE_CAP, "verb": "release"},
+            "principal": {"agent_class": None, "agent_instance": agent_instance},
+            "target": target,
+            "human_actor": actor,
+            "reason": reason[:500],
+            "policy_version": self.policy.version,
+        }
+        if step_up:
+            body["step_up"] = True
         with self._lock:
-            rec = self.ledger.append(
-                "control",
-                {
-                    "action": {"capability": INSTANCE_RELEASE_CAP, "verb": "release"},
-                    "principal": {"agent_class": None, "agent_instance": agent_instance},
-                    "target": target,
-                    "human_actor": actor,
-                    "reason": reason[:500],
-                    "policy_version": self.policy.version,
-                },
-            )
+            rec = self.ledger.append("control", body)
             self.ledger.release_instance(agent_instance)
             if owner:
                 self.ledger.claim_instance(agent_instance, owner, ASSIGNED_SCHEME, "")
@@ -382,6 +401,45 @@ class ControlPlane:
         """``_stale_owner`` against the policy active at this instant (read under
         the ledger lock), so a claim racing a reload uses the newest policy."""
         return self._stale_owner(self.policy)(scheme, subject)
+
+    # --- API tokens -------------------------------------------------------------
+
+    def is_token_revoked(self, fingerprint: str) -> bool:
+        return fingerprint in self.state.revoked_tokens
+
+    def revoke_token(self, *, actor: str, name: str, fingerprint: str, roles: frozenset[str] | set[str], reason: str, step_up: bool = False) -> dict:
+        """Revoke one API token (by the fingerprint of its stored hash), as a signed control record.
+
+        Recorded first, then enforced; replayed from the ledger at start. Raises
+        ValueError if that token is already revoked.
+        """
+        with self._lock:
+            if fingerprint in self.state.revoked_tokens:
+                raise ValueError("this token is already revoked")
+            body: dict[str, Any] = {
+                "action": {"capability": TOKEN_REVOKE_CAP, "verb": "revoke"},
+                "target": {"token": name, "fingerprint": fingerprint, "roles": sorted(roles)},
+                "human_actor": actor,
+                "reason": reason[:500],
+                "policy_version": self.policy.version,
+            }
+            if step_up:
+                body["step_up"] = True
+            rec = self.ledger.append("control", body)
+            self.state.revoked_tokens[fingerprint] = {"name": name, "at": rec.get("ts"), "by": actor}
+        return rec
+
+    def record_tokens_reload(self, *, actor: str, reason: str, detail: dict) -> dict:
+        """A re-read of the tokens file, as a signed control record (names only, never hashes)."""
+        body: dict[str, Any] = {
+            "action": {"capability": TOKENS_RELOAD_CAP, "verb": "reload"},
+            "human_actor": actor,
+            "detail": detail,
+            "policy_version": self.policy.version,
+        }
+        if reason:
+            body["reason"] = reason[:500]
+        return self.ledger.append("control", body)
 
     def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
         return agent_instance in self.state.frozen_instances or agent_class in self.state.frozen_classes

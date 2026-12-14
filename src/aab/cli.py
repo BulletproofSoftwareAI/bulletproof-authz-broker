@@ -4,7 +4,8 @@ Local commands (files only)::
 
     aab init [DIR]                        node key + tokens + starter policy, in one step
     aab keygen OUT.pem                    a new Ed25519 node/issuer key
-    aab token create NAME --roles pep     mint a token; prints it ONCE, stores its hash
+    aab token create NAME --roles pep [--expires 90d|2027-01-01T00:00:00Z]
+                                          mint a token; prints it ONCE, stores its hash
     aab enroll CLASS --identity BINDING   add an agent class in observe mode
     aab card issue ...                    issue a signed agent card (operator as issuer)
     aab verify-ledger                     verify a ledger file against the node key
@@ -15,30 +16,41 @@ Local commands (files only)::
 Commands against a running PDP (``AAB_URL``, ``AAB_TOKEN``)::
 
     aab propose CLASS [--apply]           baseline from observed activity -> enforce
-    aab freeze / unfreeze                 one-button kill switch
+    aab freeze / unfreeze                 one-button kill switch (unfreeze asks for a step-up;
+                                          --no-step-up for a responder-only token)
+    aab token list / revoke NAME / reload API tokens on the running node (revoke asks for a step-up)
     aab replay --instance ID              an agent's full history
     aab feed [--follow]                   live activity
     aab escalations / approve ID / reject ID
 
 Writes to the ledger always go through the PDP, never straight to the file:
 the PDP holds the chain head, and a second writer would fork the chain.
+
+Step-up: a person's destructive change (unfreeze, token revoke) asks, at the
+terminal, for the caller's own token again and a reason of 8 to 500 characters,
+and sends them as ``step_up``. Without a terminal it refuses rather than reuse
+AAB_TOKEN, so a script holding a token cannot step up by itself. ``aab unfreeze
+--no-step-up`` sends none, for a responder-only token, which the node lets lift a
+responder's freeze without one; the node still refuses an operator token.
 """
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
+import re
 import sys
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 import yaml
 
 from .attribution import attributed_principal
-from .auth import ROLES, mint_token
+from .auth import ROLES, AuthConfigError, TokenStore, format_utc, mint_token, parse_utc, token_name_problem
 from .crypto import SigningKey
 from .policy import PolicyError, dump_policy, load_policy
 
@@ -87,6 +99,11 @@ def _tokens_doc(path: Path) -> dict:
 
 
 def cmd_token_create(args: argparse.Namespace) -> None:
+    if not args.name or len(args.name) > 100:
+        _die("the token name must be 1 to 100 characters")
+    bad = token_name_problem(args.name)
+    if bad:
+        _die(f"the token name {bad} (it is part of the revoke URL and is recorded as the actor)")
     roles = [r.strip() for r in args.roles.split(",") if r.strip()]
     if not roles or not set(roles) <= ROLES:
         _die(f"roles must be a comma-separated subset of {sorted(ROLES)}")
@@ -94,11 +111,37 @@ def cmd_token_create(args: argparse.Namespace) -> None:
     doc = _tokens_doc(path)
     if any(t.get("name") == args.name for t in doc["tokens"]):
         _die(f"a token named {args.name!r} already exists")
+    entry: dict[str, Any] = {"name": args.name, "roles": roles}
+    expires = getattr(args, "expires", None)
+    if expires:
+        entry["expires_at"] = format_utc(_expiry(expires))
     token, h = mint_token()
-    doc["tokens"].append({"name": args.name, "sha256": h, "roles": roles})
+    doc["tokens"].append({"name": args.name, "sha256": h, **entry})
     _write_private(path, yaml.safe_dump(doc, sort_keys=False))
     print(token)
     print(f"(shown once; only its hash is stored in {path})", file=sys.stderr)
+    if entry.get("expires_at"):
+        print(f"(expires {entry['expires_at']})", file=sys.stderr)
+    print("load it on a running node with `aab token reload` (AAB_ADMIN_WRITES=1) or a restart", file=sys.stderr)
+
+
+def _expiry(value: str) -> datetime:
+    """--expires: a lifetime such as 90d or 12h, or an RFC 3339 UTC time; always in the future."""
+    now = datetime.now(timezone.utc)
+    m = re.fullmatch(r"(\d{1,5})([dh])", value.strip())
+    if m:
+        n = int(m.group(1))
+        if n <= 0:
+            _die("--expires must be in the future")
+        at = now + (timedelta(days=n) if m.group(2) == "d" else timedelta(hours=n))
+        return at.replace(microsecond=0)
+    try:
+        at = parse_utc(value, "--expires")
+    except AuthConfigError as exc:
+        _die(f"{exc}, or a lifetime such as 90d or 12h")
+    if at <= now:
+        _die("--expires must be in the future")
+    return at
 
 
 def _write_private(path: Path, text: str) -> None:
@@ -221,7 +264,22 @@ def cmd_serve(args: argparse.Namespace) -> None:
     for var in ("AAB_SIGNING_KEY", "AAB_POLICY", "AAB_TOKENS_FILE"):
         if not os.environ.get(var):
             _die(f"{var} is not set (see `aab init`)")
+    check_tokens_file(os.environ["AAB_TOKENS_FILE"])
     uvicorn.run("aab.server:app_from_env", factory=True, host=args.host, port=args.port, workers=1, log_level="info")
+
+
+def check_tokens_file(path: str) -> None:
+    """Refuse to start, with one line naming the problem, on a tokens file the node would reject."""
+    try:
+        TokenStore.load(path)
+    except AuthConfigError as exc:
+        _die(f"AAB_TOKENS_FILE rejected: {exc}")
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        # Not the parser's message: it quotes the offending line, which may hold a hash.
+        _die(f"AAB_TOKENS_FILE rejected: not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}")
+    except (OSError, UnicodeDecodeError) as exc:
+        _die(f"AAB_TOKENS_FILE rejected: cannot read it ({type(exc).__name__})")
 
 
 # --- remote commands ----------------------------------------------------------
@@ -273,8 +331,49 @@ def cmd_freeze(args: argparse.Namespace) -> None:
     print(json.dumps(_call("POST", "/v1/freeze", json={**_target(args), "reason": args.reason}), indent=2))
 
 
+def _interactive() -> bool:
+    return sys.stdin.isatty()
+
+
+def step_up_body(reason: str) -> dict:
+    """``{"step_up": {...}}`` for a destructive change: the caller's token re-entered and a reason.
+
+    Asked at the terminal (the token without echo); refused without one, so a script never
+    steps up with the AAB_TOKEN it already holds. The server checks both on the request.
+    """
+    if not _interactive():
+        _die("this change needs a step-up: run it at a terminal to re-enter your token and give a reason")
+    reason = (reason or "").strip() or input("Reason (8 to 500 characters, recorded with your name): ").strip()
+    if not 8 <= len(reason) <= 500:
+        _die("the reason must be 8 to 500 characters")
+    token = getpass.getpass("Re-enter your token to confirm: ").strip()
+    if not token:
+        _die("no token entered")
+    return {"step_up": {"token": token, "reason": reason}}
+
+
 def cmd_unfreeze(args: argparse.Namespace) -> None:
-    print(json.dumps(_call("POST", "/v1/unfreeze", json={**_target(args), "reason": args.reason}), indent=2))
+    if getattr(args, "no_step_up", False):
+        # For a responder-only token (an automated responder lifting its own freeze); the node
+        # still refuses an operator token without a step-up.
+        body = {**_target(args), "reason": args.reason}
+    else:
+        body = {**_target(args), **step_up_body(args.reason)}
+    print(json.dumps(_call("POST", "/v1/unfreeze", json=body), indent=2))
+
+
+def cmd_token_list(_args: argparse.Namespace) -> None:
+    print(json.dumps(_call("GET", "/v1/tokens"), indent=2))
+
+
+def cmd_token_revoke(args: argparse.Namespace) -> None:
+    from urllib.parse import quote
+
+    print(json.dumps(_call("POST", f"/v1/tokens/{quote(args.name, safe='')}/revoke", json=step_up_body(args.reason)), indent=2))
+
+
+def cmd_token_reload(args: argparse.Namespace) -> None:
+    print(json.dumps(_call("POST", "/v1/tokens/reload", json={"reason": args.reason}), indent=2))
 
 
 def cmd_replay(args: argparse.Namespace) -> None:
@@ -336,7 +435,17 @@ def build_parser() -> argparse.ArgumentParser:
     t.add_argument("name")
     t.add_argument("--roles", required=True)
     t.add_argument("--tokens-file", default=os.environ.get("AAB_TOKENS_FILE", "tokens.yaml"))
+    t.add_argument("--expires", help="a lifetime such as 90d or 12h, or an RFC 3339 UTC time (2027-01-01T00:00:00Z)")
     t.set_defaults(fn=cmd_token_create)
+    t = ts.add_parser("list", help="tokens on the running node: roles, expiry, revoked, last used")
+    t.set_defaults(fn=cmd_token_list)
+    t = ts.add_parser("revoke", help="revoke a token on the running node now (asks for a step-up)")
+    t.add_argument("name")
+    t.add_argument("--reason", default="")
+    t.set_defaults(fn=cmd_token_revoke)
+    t = ts.add_parser("reload", help="re-read the tokens file on the running node (AAB_ADMIN_WRITES=1)")
+    t.add_argument("--reason", default="")
+    t.set_defaults(fn=cmd_token_reload)
 
     s = sub.add_parser("enroll", help="enroll an agent class (observe mode)")
     s.add_argument("agent_class")
@@ -393,6 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--class", dest="agent_class")
         if name != "replay":
             s.add_argument("--reason", default="")
+        if name == "unfreeze":
+            s.add_argument(
+                "--no-step-up",
+                action="store_true",
+                help="send no step-up: only for a responder-only AAB_TOKEN lifting a responder's freeze (the node refuses an operator token without one)",
+            )
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("feed", help="live activity feed")
