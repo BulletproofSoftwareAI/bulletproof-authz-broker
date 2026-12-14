@@ -120,6 +120,11 @@ class _ChainEntry:
 RESPONDER_ROLE = "responder"
 #: Control record capability: an operator frees an instance name for a new first use.
 INSTANCE_RELEASE_CAP = "aab.instance.release"
+# Console activity records (who signed in or out, who exported the ledger); never enforced from.
+CONSOLE_SIGNIN_CAP = "aab.console.signin"
+CONSOLE_SIGNOUT_CAP = "aab.console.signout"
+LEDGER_EXPORT_CAP = "aab.ledger.export"
+CONSOLE_CAPS = frozenset({CONSOLE_SIGNIN_CAP, CONSOLE_SIGNOUT_CAP, LEDGER_EXPORT_CAP})
 #: Scheme recorded for an owner an operator assigned on release.
 ASSIGNED_SCHEME = "assigned"
 
@@ -414,6 +419,24 @@ class ControlPlane:
                 p = attributed_principal(ref)
                 body["principal"] = {k: p.get(k) for k in ("agent_class", "agent_instance", "agent_version")}
         return self.ledger.append("observation", body)
+
+    def record_console_event(self, *, actor: str, roles: frozenset[str] | set[str], capability: str, verb: str, detail: Optional[dict] = None) -> dict:
+        """A person's console sign-in, sign-out or ledger export, as a signed control record.
+
+        Nothing is enforced from these records: they exist so an auditor can see who used the
+        console and who took a copy of the ledger. ``capability`` is one of CONSOLE_CAPS.
+        """
+        if capability not in CONSOLE_CAPS:
+            raise ValueError(f"not a console capability: {capability}")
+        body: dict[str, Any] = {
+            "action": {"capability": capability, "verb": verb[:32]},
+            "human_actor": actor,
+            "roles": sorted(roles),
+            "policy_version": self.policy.version,
+        }
+        if detail:
+            body["detail"] = detail
+        return self.ledger.append("control", body)
 
     def record_outage(self, caller: PepCaller, detail: dict) -> dict:
         return self.ledger.append(

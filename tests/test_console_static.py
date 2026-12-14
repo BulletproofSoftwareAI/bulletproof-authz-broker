@@ -15,12 +15,15 @@ from pathlib import Path
 import pytest
 
 CONSOLE = Path(__file__).resolve().parent.parent / "src" / "aab" / "console"
-FILES = ("index.html", "console.css", "console.js")
+FILES = ("index.html", "console.css", "kit.js", "console.js")
+SCRIPTS = ("kit.js", "console.js")
 
 # Endpoints in v0.1.0 (src/aab/server.py, src/aab/federation.py) plus the console contract.
 KNOWN_ENDPOINTS = {
     "/health",
     "/v1/whoami",
+    "/v1/console/signin",
+    "/v1/console/signout",
     "/v1/policy",
     "/v1/stats",
     "/v1/spend",
@@ -99,9 +102,10 @@ class _Collector(HTMLParser):
 def test_index_has_no_inline_script_style_or_handlers() -> None:
     c = _Collector()
     c.feed(read("index.html"))
-    assert c.scripts, "index.html loads console.js"
+    # The kit first, then the console; both deferred, so they run in that order.
+    assert [attrs.get("src") for attrs, _ in c.scripts] == list(SCRIPTS)
     for attrs, body in c.scripts:
-        assert attrs.get("src") == "console.js", attrs
+        assert "defer" in attrs, attrs
         assert body.strip() == "", "inline script body"
     assert c.styles == 0, "inline <style> block"
     assert c.style_attrs == [], f"style= attributes on {c.style_attrs}"
@@ -109,12 +113,13 @@ def test_index_has_no_inline_script_style_or_handlers() -> None:
     assert [l.get("href") for l in c.links if l.get("rel") == "stylesheet"] == ["console.css"]
 
 
-def test_js_builds_no_inline_style_attributes() -> None:
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_js_builds_no_inline_style_attributes(name: str) -> None:
     # innerHTML strings with style="" are blocked by style-src 'self'; the script must use classes or CSSOM.
-    js = strip_js_comments(read("console.js"))
+    js = strip_js_comments(read(name))
     assert not re.search(r"""style\s*=\s*\\?["']""", js), "console.js writes an inline style attribute"
     assert "setAttribute(\"style\"" not in js and "setAttribute('style'" not in js
-    assert not re.search(r"""\son[a-z]+\s*=\s*\\?["']""", js), "console.js writes an inline event handler"
+    assert not re.search(r"""\son[a-z]+\s*=\s*\\?["']""", js), f"{name} writes an inline event handler"
     assert "eval(" not in js and "new Function" not in js
 
 
@@ -128,11 +133,25 @@ def test_no_external_hosts(name: str) -> None:
     assert not re.search(r"""(?:src|href)\s*=\s*["']//""", text), "protocol-relative URL"
 
 
-def test_token_is_never_persisted() -> None:
-    js = strip_js_comments(read("console.js"))
+@pytest.mark.parametrize("name", SCRIPTS)
+def test_token_is_never_persisted(name: str) -> None:
+    js = strip_js_comments(read(name))
     for banned in ("localStorage", "sessionStorage", "document.cookie", "indexedDB", "caches."):
         assert banned not in js, banned
-    assert 'credentials: "omit"' in js, "fetch must not send ambient credentials"
+
+
+def test_only_the_kit_sends_requests() -> None:
+    kit = strip_js_comments(read("kit.js"))
+    assert 'credentials: "omit"' in kit, "fetch must not send ambient credentials"
+    assert 'redirect: "error"' in kit and 'cache: "no-store"' in kit
+    assert "fetch(" not in strip_js_comments(read("console.js")), "the console sends through KIT.send only"
+
+
+def test_idle_sign_out_uses_the_nodes_limit_and_is_recorded() -> None:
+    js = strip_js_comments(read("console.js"))
+    assert "SESSION.start(me.idle_timeout_s)" in js
+    assert 'recordSignout(token, "idle")' in js
+    assert 'signOut("You signed out.", "user")' in js
 
 
 def test_every_called_endpoint_is_known() -> None:
@@ -141,7 +160,7 @@ def test_every_called_endpoint_is_known() -> None:
     assert called, "no endpoint paths found"
     assert called <= KNOWN_ENDPOINTS, sorted(called - KNOWN_ENDPOINTS)
     # The core views each depend on at least these.
-    for must in ("/v1/whoami", "/v1/feed", "/v1/policy", "/v1/stats", "/v1/escalations", "/v1/ledger/verify"):
+    for must in ("/v1/console/signin", "/v1/console/signout", "/v1/feed", "/v1/policy", "/v1/stats", "/v1/escalations", "/v1/ledger/verify"):
         assert must in called, must
 
 
@@ -160,8 +179,9 @@ def test_proposal_diff_compares_current_grant_with_merged_result() -> None:
 
 
 def test_server_strings_go_through_escape() -> None:
-    js = read("console.js")
-    assert "const esc = " in js
-    # The escape function covers the five HTML-significant characters.
-    m = re.search(r"const esc = .*", js)
+    assert "const esc = KIT.esc;" in read("console.js")
+    # The kit's escape covers the five HTML-significant characters.
+    kit = read("kit.js")
+    m = re.search(r"const ESCAPES = .*", kit)
     assert m and all(ch in m.group(0) for ch in ("&amp;", "&lt;", "&gt;", "&quot;", "&#39;"))
+    assert "/[&<>\"']/g" in kit

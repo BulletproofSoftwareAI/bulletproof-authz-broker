@@ -109,7 +109,7 @@ def test_whoami_any_role(env):
     c, plane = env["client"], env["plane"]
     for tok, (name, roles) in TOKENS.items():
         body = c.get("/v1/whoami", headers=H(tok)).json()
-        assert body == {"name": name, "roles": roles, "node_id": plane.node_id, "admin_writes": False}
+        assert body == {"name": name, "roles": roles, "node_id": plane.node_id, "admin_writes": False, "idle_timeout_s": 900}
 
 
 def test_policy_view(env):
