@@ -1099,7 +1099,9 @@ async function reloadTokens() {
     const r = await call("POST", P.tokensReload, { body: {} });
     await L.tokens(); render();
     const part = (label, xs) => (xs && xs.length ? ` ${label}: ${xs.join(", ")}.` : "");
-    toast(`Tokens file reloaded: ${r.count} tokens.${part("Added", r.added)}${part("Removed", r.removed)}${part("Changed", r.changed)}`);
+    toast(r.unchanged
+      ? `Tokens file unchanged: ${r.count} tokens, nothing recorded.`
+      : `Tokens file reloaded: ${r.count} tokens.${part("Added", r.added)}${part("Removed", r.removed)}${part("Changed", r.changed)}`);
   } catch (e) {
     if (e.kind === "auth") return;
     const el = $("tokens-slot") || slot;

@@ -42,21 +42,40 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   is refused) and the reason must be 8 to 500 characters after trimming. Missing: 403 `step-up
   required…`; wrong token or bad reason: 403 `step-up refused…`. The reason is recorded in the
   signed control record with `"step_up": true` (`aab.policy.activate` gains `reason` and
-  `step_up` for an apply); the re-entered token is never stored or logged. `responder`-only
-  tokens keep the 0.4.0 contract: AgentXDR freezes and unfreezes with no step-up. Freezing never
-  needs one.
+  `step_up` for an apply); the re-entered token is never stored or logged. Only `responder`-only
+  tokens keep the 0.4.0 contract (freeze, and lift a responder's freeze, with no step-up); a token
+  that holds `operator`, with or without `responder`, steps up to unfreeze, and without one gets 403
+  `step-up required: … a machine caller such as AgentXDR must use a responder-only token …`. So
+  AgentXDR is unaffected only if its contain token holds `responder` alone (see the BREAKING entry
+  under Changed). Freezing never needs one.
 - **Token expiry.** A tokens-file entry may carry `expires_at` (RFC 3339 UTC); `aab token create
   --expires 90d|12h|<time>` writes it. An expired token answers 401 `token expired at …`.
+- **A token that stops holding stops at once, on long responses too.** An open `GET
+  /v1/feed/stream` re-checks its token before every batch and, while idle, every 0.5 seconds: once
+  the token is revoked, expired, reloaded out of the tokens file (or back in with another hash, or
+  without `auditor`/`operator`), the stream sends `event: end` with `data: {"reason": "…"}` and
+  closes. A `GET /v1/ledger/export` in progress re-checks every 1000 records (and every 0.5
+  seconds) and, on such a token, stops with a last line `{"export_aborted": "<reason>"}`, which is
+  not a record, so no tool takes the cut-off file as a whole export.
 - **Token revoke.** `POST /v1/tokens/{name}/revoke` (operator, step-up; `aab token revoke`)
-  stops a token at once (401 `token revoked`). It is an `aab.token.revoke` control record naming
+  stops a token at once (401 `token revoked` on every later request; an open feed stream or
+  export ends as above). It is an `aab.token.revoke` control record naming
   the token, actor, reason and a fingerprint (a domain-separated digest of the stored hash, not the
   hash), replayed at start, so it survives a restart without the tokens file being writable; a
   token minted again under the same name works. Not behind `AAB_ADMIN_WRITES` (an emergency); a
   token may revoke itself.
 - **Tokens reload without a restart.** `POST /v1/tokens/reload` (operator, `AAB_ADMIN_WRITES=1`;
   `aab token reload`) re-reads `AAB_TOKENS_FILE`, records `aab.tokens.reload` (added, removed and
-  changed names; count), then swaps. A file that does not parse, fails validation or lists no
-  tokens is refused (422) and the current set stays.
+  changed names; count), then swaps. When nothing was added, removed or changed it records nothing
+  and answers 200 with the same counts, `"unchanged": true` and `"recorded": null` (`"unchanged":
+  false` and the record id otherwise). A file that does not parse, fails validation (including a
+  value YAML cannot build, such as `expires_at: 2027-13-45T00:00:00Z`, or a role that is not a
+  string) or lists no tokens is refused (422, never quoting the file) and the current set stays;
+  `aab serve` refuses the same files at start with one line, `aab: AAB_TOKENS_FILE rejected: …`.
+- **Token names are URL-safe and printable.** A token name may not contain `/`, control
+  characters, or leading or trailing whitespace (it is a path segment of the revoke URL and the
+  actor in the ledger). `aab token create` refuses such a name, and a tokens file holding one is
+  refused at start and at reload (`token <n>: name must not …`, by position, never quoting it).
 - **Machine roles at console sign-in.** `POST /v1/console/signin` with only `pep`, `responder` or
   `attest_x509` answers 403 `console sign-in refused: <role> is a machine role; …` (it answered the
   generic `token lacks the required role` before); the console shows that it is a machine token.
@@ -74,10 +93,19 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ### Changed
 
+- **BREAKING for AgentXDR installs whose contain token holds `operator`.** Setups from the broker
+  0.3.1 era gave AgentXDR an `operator` (or `operator,responder`) token. `POST /v1/unfreeze` with
+  such a token now needs a step-up, which a machine cannot give, so AgentXDR's release of a
+  containment answers 403 `step-up required: … a machine caller such as AgentXDR must use a
+  responder-only token …`. **Before upgrading**, re-mint AgentXDR's contain token with `responder`
+  only (`aab token create agentxdr-contain-2 --roles responder`), give it to AgentXDR, then remove
+  or revoke the old one. Freezes placed with the old token were recorded as an operator's and
+  stand until an operator lifts them (with a step-up).
 - **`aab unfreeze` asks for a step-up**: the reason (or `--reason`) and your token again, at the
-  terminal; without a terminal it refuses instead of reusing `AAB_TOKEN`. Scripts that unfreeze
-  with an operator token must be run interactively or use a `responder` token for freezes a
-  responder placed.
+  terminal; without a terminal it refuses instead of reusing `AAB_TOKEN`. `aab unfreeze
+  --no-step-up` sends no step-up, for a script holding a `responder`-only token that lifts a freeze
+  a responder placed; the node still refuses an operator token without one. Scripts that unfreeze
+  with an operator token must be run interactively.
 - `GET /v1/tokens` is now open to auditors as well as operators and no longer returns
   `sha256_prefix` (no hash or part of one); it adds `machine`, `expires_at`, `expired`, `revoked`,
   `revoked_at`, `revoked_by`, `freezes` (responder tokens) and the node's `admin_writes` and

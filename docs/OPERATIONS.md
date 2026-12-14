@@ -57,7 +57,7 @@ PDP:
 | --- | --- |
 | `AAB_SIGNING_KEY` | Node Ed25519 key (PEM, 0600). Its did:key is the node id PEPs and peers pin |
 | `AAB_POLICY` | Policy file (see `examples/policy.yaml`) |
-| `AAB_TOKENS_FILE` | API tokens: `{tokens: [{name, sha256, roles, expires_at}]}` (`expires_at` optional, RFC 3339 UTC such as `"2027-01-01T00:00:00Z"`); create with `aab token create`. Re-read without a restart by `aab token reload` / `POST /v1/tokens/reload` (needs `AAB_ADMIN_WRITES=1`); a bad file is refused and the loaded tokens stay. The node never writes this file |
+| `AAB_TOKENS_FILE` | API tokens: `{tokens: [{name, sha256, roles, expires_at}]}` (`expires_at` optional, RFC 3339 UTC such as `"2027-01-01T00:00:00Z"`); create with `aab token create`. Re-read without a restart by `aab token reload` / `POST /v1/tokens/reload` (needs `AAB_ADMIN_WRITES=1`); a bad file is refused and the loaded tokens stay. At start, `aab serve` refuses a bad file with one line (`aab: AAB_TOKENS_FILE rejected: …`). The node never writes this file |
 | `AAB_LEDGER_PATH` | SQLite ledger (default `aab-ledger.db`) |
 | `AAB_LEDGER_SYNC` | SQLite `synchronous`: `FULL` (default, durable) or `NORMAL` |
 | `VAULT_ADDR`, `VAULT_NAMESPACE`, `VAULT_CACERT` | Vault for `vault://` credentials (https only) |
@@ -132,7 +132,16 @@ hashes only.
 and `POST /v1/unfreeze` only for a freeze a responder placed on a target that was
 not already frozen: a freeze an operator placed stands until an operator lifts it
 (the call answers 403), even if a responder freezes the same target again. It reads nothing else. Its freeze records carry `"role": "responder"`.
-A token holding `operator` as well acts as an operator.
+A token holding `operator` as well acts as an operator, and so steps up to unfreeze (see Step-up).
+
+**Upgrade note (BREAKING for AgentXDR installs from the broker 0.3.1 era).** If AgentXDR's
+contain token holds `operator` (alone or with `responder`), its unfreeze now answers 403
+`step-up required: … a machine caller such as AgentXDR must use a responder-only token …`, because
+a token holding `operator` must step up and a machine cannot. Before upgrading, re-mint it with
+`responder` only (`aab token create agentxdr-contain-2 --roles responder`), configure AgentXDR
+with the new token, then remove the old entry (and `aab token reload`) or `aab token revoke` it.
+Freezes placed with the old token were recorded as an operator's: they stand until an operator
+lifts them, with a step-up.
 
 ### Token lifecycle
 
@@ -140,13 +149,23 @@ The host mints; the node lists, reloads and revokes. Tokens are only ever create
 
 - `aab token create NAME --roles R[,R] [--expires 90d|12h|2027-01-01T00:00:00Z]` writes the hash,
   roles and optional `expires_at` (UTC) into `AAB_TOKENS_FILE` and prints the token once. From
-  `expires_at` on, the token answers 401 `token expired at …`.
+  `expires_at` on, the token answers 401 `token expired at …`. `NAME` is 1 to 100 characters with
+  no `/`, no control characters and no leading or trailing whitespace (it is part of the revoke
+  URL and the actor in the ledger); a tokens file holding such a name is refused at start and at
+  reload.
 - `aab token reload [--reason "…"]` (`POST /v1/tokens/reload`, operator, needs `AAB_ADMIN_WRITES=1`)
-  re-reads the file. A file that does not parse, fails validation or lists no tokens is refused
-  (422) and the loaded tokens stay. Each reload is an `aab.tokens.reload` control record naming
-  who reloaded and which names were added, removed or changed.
+  re-reads the file. A file that does not parse, fails validation (a value YAML cannot build, such
+  as an impossible date, or a role that is not a string included) or lists no tokens is refused
+  (422) and the loaded tokens stay. Each reload that adds, removes or changes a token is an
+  `aab.tokens.reload` control record naming who reloaded and which names were added, removed or
+  changed; a reload that changes nothing records nothing and answers `"unchanged": true`,
+  `"recorded": null`.
 - `aab token revoke NAME` (`POST /v1/tokens/{name}/revoke`, operator, step-up) stops the token at
-  once (401 `token revoked`). It does not need `AAB_ADMIN_WRITES` (revoking a stolen token is an
+  once: every later request answers 401 `token revoked`, an open `GET /v1/feed/stream` ends with
+  `event: end` before its next batch (within about half a second when idle), and a ledger export
+  in progress stops with a last line `{"export_aborted": "token revoked"}`. The same happens when a
+  token expires or a reload drops it (or changes its hash, or leaves it without a role the stream
+  needs). It does not need `AAB_ADMIN_WRITES` (revoking a stolen token is an
   emergency) and never touches the tokens file: the revocation is an `aab.token.revoke` control
   record, replayed at every start, that names the token's fingerprint (a one-way digest of its
   stored hash). Mint a replacement under the same name and it works. A token may revoke itself.
@@ -164,8 +183,12 @@ proposed grant from the console (`POST /v1/policy/propose/apply`). The body carr
 The reason goes into the signed record with `"step_up": true`; the re-entered token is never
 stored or logged. The CLI (`aab unfreeze`, `aab token revoke`) asks for the reason (or takes
 `--reason`) and the token at the terminal, and refuses to run without one rather than reuse
-`AAB_TOKEN`. `responder`-only tokens are exempt: AgentXDR freezes and unfreezes without a
-step-up, as in 0.4.0. Freezing never needs one.
+`AAB_TOKEN`. Only `responder`-only tokens are exempt: AgentXDR with such a token freezes and lifts
+its own freezes without a step-up, as in 0.4.0. A token holding `operator` (with `responder` or
+not) steps up to unfreeze; without a step-up it gets 403 `step-up required: … a machine caller
+such as AgentXDR must use a responder-only token …` (see the upgrade note above). `aab unfreeze
+--no-step-up` sends no step-up, for a script whose `AAB_TOKEN` is responder-only; the node still
+refuses an operator token without one. Freezing never needs one.
 
 ## Console
 
@@ -203,7 +226,7 @@ enforcement points, AgentXDR) are not affected.
 | --- | --- |
 | Freeze an agent instance / class | `aab freeze --instance nhi_… --reason "…"` / `--class research` |
 | Free an instance name another agent took | Console: Release name on the instance row; or `POST /v1/instances/release {"agent_instance": "…", "owner": "<subject>", "step_up": {"token": "…", "reason": "…"}}` (operator, step-up); with `owner` the name goes to that identity, without it the next verified use owns it |
-| Unfreeze | `aab unfreeze --instance … [--reason "…"]` (asks for your token again) |
+| Unfreeze | `aab unfreeze --instance … [--reason "…"]` (asks for your token again); with a responder-only token, `aab unfreeze --instance … --no-step-up` |
 | List / revoke / reload tokens | `aab token list`, `aab token revoke NAME [--reason "…"]`, `aab token reload` |
 | Replay an agent's history | `aab replay --instance nhi_…` |
 | Pending approvals | `aab escalations`, `aab approve esc_… --note "…"`, `aab reject …` |

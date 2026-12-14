@@ -13,6 +13,7 @@ the field and the rule, never echo the rejected value.
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import re
@@ -83,6 +84,13 @@ _DEFAULT_PORTS = {"http": ":80", "https": ":443"}
 CONSOLE_RECORD_COALESCE_S = 60.0
 #: One ledger export per token per this many seconds (each export is recorded).
 EXPORT_MIN_INTERVAL_S = 10.0
+#: Roles that read the feed, its stream and the ledger export.
+FEED_ROLES = ("auditor", "operator")
+#: An idle feed stream sleeps this long between polls; a long response re-checks its token at
+#: least this often (revoked, expired or reloaded away ends it).
+FEED_IDLE_S = 0.5
+#: A ledger export re-checks its token every this many records as well.
+EXPORT_CHECK_EVERY = 1000
 
 
 def normalize_origin(scheme: str, netloc: str) -> str:
@@ -295,7 +303,19 @@ def role_dependency(*allowed: str):
     return dep
 
 
-def check_step_up(caller: PepCaller, step_up: Optional[StepUp], *, required: bool = True) -> Optional[str]:
+#: The 403 for an unfreeze with operator power and no step-up. Before step-up existed, some
+#: AgentXDR installs contained agents with an operator (or operator+responder) token; such a
+#: token now steps up like a person, so a machine caller must hold responder only.
+UNFREEZE_STEP_UP_REQUIRED = (
+    f"{STEP_UP_REQUIRED}: unfreezing with a token that holds operator needs your own token re-entered "
+    "and a reason (step_up.token, step_up.reason); a machine caller such as AgentXDR must use a "
+    "responder-only token, which lifts a responder's freeze without a step-up"
+)
+
+
+def check_step_up(
+    caller: PepCaller, step_up: Optional[StepUp], *, required: bool = True, required_detail: Optional[str] = None
+) -> Optional[str]:
     """The one step-up check: the typed reason (stripped) if ``step_up`` holds, else 403.
 
     Holds when ``step_up.token`` is the very token this request authenticated with (compared by
@@ -306,7 +326,7 @@ def check_step_up(caller: PepCaller, step_up: Optional[StepUp], *, required: boo
     if step_up is None:
         if required:
             raise HTTPException(
-                403, f"{STEP_UP_REQUIRED}: re-enter your own token and type a reason (step_up.token, step_up.reason)"
+                403, required_detail or f"{STEP_UP_REQUIRED}: re-enter your own token and type a reason (step_up.token, step_up.reason)"
             )
         return None
     if caller.token_sha256 is None or not same_token(step_up.token, caller.token_sha256):
@@ -368,6 +388,25 @@ def create_app(
     def note_console_record(name: str, kind: str, record_id: str) -> None:
         with console_last_lock:
             console_last[(name, kind)] = (time.monotonic(), record_id)
+
+    def caller_ended(caller: PepCaller, allowed: tuple[str, ...]) -> Optional[str]:
+        """Why an authenticated caller may no longer be served, or None while its token still holds.
+
+        For responses that outlive the request that authenticated them (the feed stream, a
+        ledger export): the token was revoked or has expired, or a reload dropped it (no entry
+        with its name and stored hash any more) or left it without any of ``allowed``.
+        """
+        entry = app.state.tokens.get(caller.name)
+        if entry is None or caller.token_sha256 is None or not hmac.compare_digest(entry.sha256, caller.token_sha256):
+            return "token no longer in the tokens file"
+        if plane.is_token_revoked(entry.fingerprint):
+            return "token revoked"
+        if entry.expired(plane.clock()):
+            return "token expired"
+        if not entry.roles & set(allowed):
+            return "token lacks the required role"
+        return None
+
     console_root = Path(console_dir) if console_dir else DEFAULT_CONSOLE_DIR
     policy_write_lock = threading.Lock()
 
@@ -470,17 +509,24 @@ def create_app(
         return {"records": records, "next_after_seq": records[-1]["seq"] if records else after_seq}
 
     @app.get("/v1/feed/stream")
-    async def feed_stream(request: Request, after_seq: int = Query(0, ge=0), _c: PepCaller = Depends(role("auditor", "operator"))):
+    async def feed_stream(request: Request, after_seq: int = Query(0, ge=0), caller: PepCaller = Depends(role(*FEED_ROLES))):
         async def gen():
             last = after_seq
             while not await request.is_disconnected():
+                # Checked before every batch, and at least every FEED_IDLE_S while idle: a token
+                # revoked, expired or reloaded away mid-stream gets nothing more.
+                ended = caller_ended(caller, FEED_ROLES)
+                if ended is not None:
+                    logger.info("feed stream for %s ended: %s", lg(caller.name), ended)
+                    yield f"event: end\ndata: {json.dumps({'reason': ended})}\n\n"
+                    return
                 records = await run_in_threadpool(plane.ledger.tail, last, 200)
                 for r in records:
                     last = r["seq"]
                     yield f"id: {last}\nevent: record\ndata: {json.dumps(r, separators=(',', ':'))}\n\n"
                 if not records:
                     yield ": keep-alive\n\n"
-                    await asyncio.sleep(0.5)
+                    await asyncio.sleep(FEED_IDLE_S)
 
         return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
 
@@ -511,9 +557,12 @@ def create_app(
         # A responder token (an automated responder such as AgentXDR) may freeze,
         # and lift only its own freezes; holding operator as well lifts that limit.
         responder = "operator" not in caller.roles
-        # Lifting a freeze with operator power is a person's destructive change: step-up. A
-        # responder-only token keeps the 0.4.0 machine contract (no step-up), and so does a freeze.
-        step_reason = check_step_up(caller, body.step_up, required=unfreeze and not responder)
+        # Lifting a freeze with operator power is a person's destructive change: step-up, for any
+        # token holding operator (operator+responder included). A responder-only token keeps the
+        # 0.4.0 machine contract (no step-up), and so does a freeze.
+        step_reason = check_step_up(
+            caller, body.step_up, required=unfreeze and not responder, required_detail=UNFREEZE_STEP_UP_REQUIRED
+        )
         try:
             return plane.freeze(
                 actor=caller.name,
@@ -679,7 +728,16 @@ def create_app(
         rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")
         note_console_record(caller.name, "export", rec["decision_id"])
         def lines():
-            for rec in plane.ledger.iter_all():
+            checked = time.monotonic()
+            for i, rec in enumerate(plane.ledger.iter_all()):
+                if i % EXPORT_CHECK_EVERY == 0 or time.monotonic() - checked >= FEED_IDLE_S:
+                    checked = time.monotonic()
+                    ended = caller_ended(caller, FEED_ROLES)
+                    if ended is not None:
+                        # A last line that is not a record, so no tool takes the cut-off file as whole.
+                        logger.warning("ledger export for %s stopped: %s", lg(caller.name), ended)
+                        yield json.dumps({"export_aborted": ended}, separators=(",", ":")) + "\n"
+                        return
                 yield json.dumps(rec, sort_keys=True, separators=(",", ":")) + "\n"
 
         name = f"aab-ledger-{plane.node_id[-8:]}.jsonl"
@@ -779,6 +837,8 @@ def create_app(
                 raise HTTPException(422, f"tokens file rejected; previous tokens still active: not valid YAML{where}") from None
             except (OSError, UnicodeDecodeError) as exc:
                 raise HTTPException(422, f"tokens file rejected; previous tokens still active: cannot read it ({type(exc).__name__})") from None
+            except (TypeError, ValueError) as exc:  # TokenStore.load maps these; never a 500 here
+                raise HTTPException(422, f"tokens file rejected; previous tokens still active: a value cannot be read ({type(exc).__name__})") from None
             if not new.entries:
                 raise HTTPException(422, "tokens file rejected; previous tokens still active: it lists no tokens")
             old = {e.name: e for e in app.state.tokens.entries}
@@ -789,12 +849,15 @@ def create_app(
                 "changed": sorted(n for n in set(old) & set(fresh) if old[n] != fresh[n]),
                 "count": len(fresh),
             }
+            if not (detail["added"] or detail["removed"] or detail["changed"]):
+                # Nothing changed: the active set already is the file's, so nothing is recorded.
+                return {**detail, "unchanged": True, "recorded": None}
             # Record first, then swap: no token set is ever active without its record.
             rec = plane.record_tokens_reload(actor=caller.name, reason=body.reason.strip(), detail=detail)
             app.state.tokens = new
             for gone in [n for n in app.state.token_last_used if n not in fresh]:
                 app.state.token_last_used.pop(gone, None)
-        return {**detail, "recorded": rec["decision_id"]}
+        return {**detail, "unchanged": False, "recorded": rec["decision_id"]}
 
     @app.post("/v1/tokens/{name}/revoke")
     def token_revoke(name: str, body: TokenRevokeBody = TokenRevokeBody(), caller: PepCaller = Depends(role("operator"))) -> dict:

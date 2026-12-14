@@ -16,7 +16,8 @@ Local commands (files only)::
 Commands against a running PDP (``AAB_URL``, ``AAB_TOKEN``)::
 
     aab propose CLASS [--apply]           baseline from observed activity -> enforce
-    aab freeze / unfreeze                 one-button kill switch (unfreeze asks for a step-up)
+    aab freeze / unfreeze                 one-button kill switch (unfreeze asks for a step-up;
+                                          --no-step-up for a responder-only token)
     aab token list / revoke NAME / reload API tokens on the running node (revoke asks for a step-up)
     aab replay --instance ID              an agent's full history
     aab feed [--follow]                   live activity
@@ -28,7 +29,9 @@ the PDP holds the chain head, and a second writer would fork the chain.
 Step-up: a person's destructive change (unfreeze, token revoke) asks, at the
 terminal, for the caller's own token again and a reason of 8 to 500 characters,
 and sends them as ``step_up``. Without a terminal it refuses rather than reuse
-AAB_TOKEN, so a script holding a token cannot step up by itself.
+AAB_TOKEN, so a script holding a token cannot step up by itself. ``aab unfreeze
+--no-step-up`` sends none, for a responder-only token, which the node lets lift a
+responder's freeze without one; the node still refuses an operator token.
 """
 
 from __future__ import annotations
@@ -47,7 +50,7 @@ from typing import Any, Optional
 import yaml
 
 from .attribution import attributed_principal
-from .auth import ROLES, AuthConfigError, format_utc, mint_token, parse_utc
+from .auth import ROLES, AuthConfigError, TokenStore, format_utc, mint_token, parse_utc, token_name_problem
 from .crypto import SigningKey
 from .policy import PolicyError, dump_policy, load_policy
 
@@ -96,6 +99,11 @@ def _tokens_doc(path: Path) -> dict:
 
 
 def cmd_token_create(args: argparse.Namespace) -> None:
+    if not args.name or len(args.name) > 100:
+        _die("the token name must be 1 to 100 characters")
+    bad = token_name_problem(args.name)
+    if bad:
+        _die(f"the token name {bad} (it is part of the revoke URL and is recorded as the actor)")
     roles = [r.strip() for r in args.roles.split(",") if r.strip()]
     if not roles or not set(roles) <= ROLES:
         _die(f"roles must be a comma-separated subset of {sorted(ROLES)}")
@@ -256,7 +264,22 @@ def cmd_serve(args: argparse.Namespace) -> None:
     for var in ("AAB_SIGNING_KEY", "AAB_POLICY", "AAB_TOKENS_FILE"):
         if not os.environ.get(var):
             _die(f"{var} is not set (see `aab init`)")
+    check_tokens_file(os.environ["AAB_TOKENS_FILE"])
     uvicorn.run("aab.server:app_from_env", factory=True, host=args.host, port=args.port, workers=1, log_level="info")
+
+
+def check_tokens_file(path: str) -> None:
+    """Refuse to start, with one line naming the problem, on a tokens file the node would reject."""
+    try:
+        TokenStore.load(path)
+    except AuthConfigError as exc:
+        _die(f"AAB_TOKENS_FILE rejected: {exc}")
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        # Not the parser's message: it quotes the offending line, which may hold a hash.
+        _die(f"AAB_TOKENS_FILE rejected: not valid YAML{f' (line {mark.line + 1})' if mark is not None else ''}")
+    except (OSError, UnicodeDecodeError) as exc:
+        _die(f"AAB_TOKENS_FILE rejected: cannot read it ({type(exc).__name__})")
 
 
 # --- remote commands ----------------------------------------------------------
@@ -330,7 +353,12 @@ def step_up_body(reason: str) -> dict:
 
 
 def cmd_unfreeze(args: argparse.Namespace) -> None:
-    body = {**_target(args), **step_up_body(args.reason)}
+    if getattr(args, "no_step_up", False):
+        # For a responder-only token (an automated responder lifting its own freeze); the node
+        # still refuses an operator token without a step-up.
+        body = {**_target(args), "reason": args.reason}
+    else:
+        body = {**_target(args), **step_up_body(args.reason)}
     print(json.dumps(_call("POST", "/v1/unfreeze", json=body), indent=2))
 
 
@@ -474,6 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("--class", dest="agent_class")
         if name != "replay":
             s.add_argument("--reason", default="")
+        if name == "unfreeze":
+            s.add_argument(
+                "--no-step-up",
+                action="store_true",
+                help="send no step-up: only for a responder-only AAB_TOKEN lifting a responder's freeze (the node refuses an operator token without one)",
+            )
         s.set_defaults(fn=fn)
 
     s = sub.add_parser("feed", help="live activity feed")

@@ -32,6 +32,7 @@ import hashlib
 import hmac
 import os
 import secrets
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -95,6 +96,22 @@ def parse_utc(value: object, what: str) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
+def token_name_problem(name: str) -> Optional[str]:
+    """Why ``name`` cannot be a token name, or None.
+
+    A name is a URL path segment (``POST /v1/tokens/{name}/revoke``) and the human actor in
+    the ledger, so it may not contain ``/``, control characters, or leading or trailing
+    whitespace. The answer never quotes the name.
+    """
+    if "/" in name:
+        return "must not contain '/'"
+    if any(unicodedata.category(c) == "Cc" for c in name):
+        return "must not contain control characters"
+    if name != name.strip():
+        return "must not start or end with whitespace"
+    return None
+
+
 class TokenStore:
     def __init__(self, entries: list[TokenEntry]):
         names = [e.name for e in entries]
@@ -104,20 +121,39 @@ class TokenStore:
 
     @classmethod
     def load(cls, path: str | os.PathLike) -> "TokenStore":
-        doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+        """Read and validate a tokens file; any problem with its content is an :class:`AuthConfigError`.
+
+        Read errors (OSError, UnicodeDecodeError) and YAML syntax errors (``yaml.YAMLError``)
+        propagate as they are. A value YAML itself cannot build (a timestamp such as
+        ``2027-13-45T00:00:00Z``) or a wrongly shaped entry becomes an AuthConfigError whose
+        message never quotes the file, which may hold hashes.
+        """
+        text = Path(path).read_text(encoding="utf-8")
+        try:
+            return cls._from_doc(yaml.safe_load(text) or {})
+        except AuthConfigError:
+            raise
+        except (TypeError, ValueError) as exc:
+            raise AuthConfigError(f"tokens file holds a value that cannot be read ({type(exc).__name__}), such as an impossible date") from None
+
+    @classmethod
+    def _from_doc(cls, doc: object) -> "TokenStore":
         if not isinstance(doc, dict) or not isinstance(doc.get("tokens", []), list):
             raise AuthConfigError("tokens file must contain a 'tokens' list")
         entries = []
-        for t in doc.get("tokens", []):
+        for i, t in enumerate(doc.get("tokens", []), 1):
             if not isinstance(t, dict) or set(t) - {"name", "sha256", "roles", "expires_at"}:
                 raise AuthConfigError("each token is {name, sha256, roles[, expires_at]}")
             name, h, roles = t.get("name"), t.get("sha256"), t.get("roles")
             if not isinstance(name, str) or not name or len(name) > 100:
-                raise AuthConfigError("token name must be a non-empty string")
+                raise AuthConfigError(f"token {i}: name must be a non-empty string of at most 100 characters")
+            bad = token_name_problem(name)
+            if bad:
+                raise AuthConfigError(f"token {i}: name {bad}")
             if not isinstance(h, str) or len(h) != 64 or any(c not in "0123456789abcdef" for c in h):
                 raise AuthConfigError(f"token {name}: sha256 must be 64 lower-case hex characters")
-            if not isinstance(roles, list) or not roles or not set(roles) <= ROLES:
-                raise AuthConfigError(f"token {name}: roles must be a non-empty subset of {sorted(ROLES)}")
+            if not isinstance(roles, list) or not roles or not all(isinstance(r, str) for r in roles) or not set(roles) <= ROLES:
+                raise AuthConfigError(f"token {name}: roles must be a non-empty list of role names from {sorted(ROLES)}")
             expires = t.get("expires_at")
             expires_at = parse_utc(expires, f"token {name}: expires_at") if expires is not None else None
             entries.append(TokenEntry(name, bytes.fromhex(h), frozenset(roles), expires_at))

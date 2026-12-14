@@ -421,3 +421,218 @@ def test_mint_token_unchanged():
     token, h = mint_token()
     assert token.startswith("aab_") and hashlib.sha256(token.encode()).hexdigest() == h
     assert TokenEntry("x", bytes.fromhex(h), frozenset({"pep"})).expires_at is None
+
+
+# --- independent-review fixes -----------------------------------------------------------------
+
+import dataclasses
+import threading
+
+from aab import server
+from aab.server import UNFREEZE_STEP_UP_REQUIRED
+
+OPRESP = {"name": "agentxdr-legacy", "sha256": hashlib.sha256(b"opresp").hexdigest(), "roles": ["operator", "responder"]}
+
+
+def test_operator_responder_token_must_step_up_to_unfreeze(tmp_path, agent):
+    """A 0.3.1-era AgentXDR contain token (operator+responder) is refused without a step-up, by name."""
+    _write_tokens(tmp_path / "tokens.yaml", extra=[OPRESP])
+    c, plane = _app(tmp_path, agent)
+    assert c.post("/v1/freeze", json=CLS, headers=H("opresp")).status_code == 200
+    r = c.post("/v1/unfreeze", json=CLS, headers=H("opresp"))
+    assert r.status_code == 403
+    d = r.json()["detail"]
+    assert d == UNFREEZE_STEP_UP_REQUIRED and d.startswith(STEP_UP_REQUIRED)
+    assert "AgentXDR" in d and "responder-only token" in d
+    assert plane.decide(agent.request(), PEP)["reason"] == "frozen"
+    r = c.post("/v1/unfreeze", json={**CLS, **SU("opresp")}, headers=H("opresp"))
+    assert r.status_code == 200 and r.json()["step_up"] is True
+    assert plane.decide(agent.request(), PEP)["decision"] == "allow"
+    # Not exempt for a responder's own freeze either: holding operator means stepping up.
+    c.post("/v1/freeze", json=CLS, headers=H("resp"))
+    assert c.post("/v1/unfreeze", json=CLS, headers=H("opresp")).json()["detail"] == UNFREEZE_STEP_UP_REQUIRED
+
+
+def _stream(c, monkeypatch, path, method_name, effects):
+    """GET ``path`` as the auditor while ``effects[i]`` runs after the i-th ledger read; must end."""
+    plane = c.app.state.plane
+    orig = getattr(plane.ledger, method_name)
+    calls = []
+
+    if method_name == "tail":
+        def wrapped(*a, **kw):
+            out = orig(*a, **kw)
+            calls.append(1)
+            if len(calls) <= len(effects):
+                effects[len(calls) - 1]()
+            return out
+    else:  # iter_all: the i-th effect runs once the i-th record has gone out
+        def wrapped(*a, **kw):
+            for i, rec in enumerate(orig(*a, **kw)):
+                yield rec
+                if i < len(effects):
+                    effects[i]()
+
+    monkeypatch.setattr(plane.ledger, method_name, wrapped)
+    out = {}
+    t = threading.Thread(target=lambda: out.setdefault("r", c.get(path, headers=H("aud"))), daemon=True)
+    t.start()
+    t.join(20)
+    assert not t.is_alive(), f"{path} did not end"
+    return out["r"]
+
+
+def _revoke(c, name):
+    e = c.app.state.tokens.get(name)
+    return lambda: c.app.state.plane.revoke_token(actor="oncall", name=name, fingerprint=e.fingerprint, roles=e.roles, reason=REASON, step_up=True)
+
+
+def _swap(c, fn):
+    def go():
+        c.app.state.tokens = TokenStore([e2 for e2 in (fn(e) for e in c.app.state.tokens.entries) if e2 is not None])
+    return go
+
+
+def _events(body):
+    return [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
+
+
+def test_feed_stream_ends_when_its_token_is_revoked(env, monkeypatch):
+    c, _ = env
+    c.post("/v1/freeze", json=CLS, headers=H("op"))
+    # Another token's revocation does not end it; its own does, before the next batch.
+    r = _stream(c, monkeypatch, "/v1/feed/stream", "tail", [_revoke(c, "deputy"), lambda: None, _revoke(c, "auditor")])
+    assert r.status_code == 200
+    assert "event: end" in r.text and _events(r.text)[-1] == {"reason": "token revoked"}
+    revokes = [e for e in _events(r.text) if (e.get("action") or {}).get("capability") == "aab.token.revoke"]
+    # Deputy's revocation was delivered; the stream stopped before the auditor's own.
+    assert [e["target"]["token"] for e in revokes] == ["deputy"]
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        (lambda e: None if e.name == "auditor" else e, "token no longer in the tokens file"),
+        (lambda e: dataclasses.replace(e, sha256=hashlib.sha256(b"other").digest()) if e.name == "auditor" else e, "token no longer in the tokens file"),
+        (lambda e: dataclasses.replace(e, expires_at=datetime.now(timezone.utc) - timedelta(seconds=1)) if e.name == "auditor" else e, "token expired"),
+        (lambda e: dataclasses.replace(e, roles=frozenset({"approver"})) if e.name == "auditor" else e, "token lacks the required role"),
+    ],
+)
+def test_feed_stream_ends_when_its_token_is_reloaded_away_or_expires(env, monkeypatch, change, reason):
+    c, _ = env
+    r = _stream(c, monkeypatch, "/v1/feed/stream", "tail", [_swap(c, change)])
+    assert _events(r.text)[-1] == {"reason": reason}
+
+
+def test_ledger_export_stops_when_its_token_is_revoked(env, monkeypatch):
+    c, plane = env
+    for _ in range(3):
+        c.post("/v1/freeze", json=CLS, headers=H("op"))
+    monkeypatch.setattr(server, "EXPORT_CHECK_EVERY", 1)
+    total = sum(1 for _ in plane.ledger.iter_all()) + 1  # + the export's own record
+    r = _stream(c, monkeypatch, "/v1/ledger/export", "iter_all", [_revoke(c, "auditor")])
+    lines = [json.loads(x) for x in r.text.splitlines()]
+    assert lines[-1] == {"export_aborted": "token revoked"}
+    assert 1 <= len(lines) - 1 < total
+
+
+@pytest.mark.parametrize("name", ["team/alice", " alice", "alice ", "al\tice", "al\nice", "al\x7fice", "al\x00ice"])
+def test_token_names_that_cannot_be_revoked_or_recorded_are_refused(tmp_path, name):
+    f = tmp_path / "t.yaml"
+    f.write_text(yaml.safe_dump({"tokens": [{"name": name, "sha256": "a" * 64, "roles": ["auditor"]}]}))
+    with pytest.raises(AuthConfigError) as exc:
+        TokenStore.load(f)
+    assert str(exc.value).startswith("token 1: name must not") and name not in str(exc.value)
+    g = tmp_path / "tokens.yaml"
+    with pytest.raises(SystemExit):
+        cli.cmd_token_create(argparse.Namespace(name=name, roles="auditor", tokens_file=str(g), expires=None))
+    assert not g.exists()
+
+
+BAD_SHAPES = [
+    "tokens:\n- {name: x, sha256: '" + "a" * 64 + "', roles: [[operator]]}\n",
+    "tokens:\n- {name: x, sha256: '" + "a" * 64 + "', roles: [{operator: 1}]}\n",
+    "tokens:\n- {name: x, sha256: '" + "a" * 64 + "', roles: [operator], expires_at: 2027-13-45T00:00:00Z}\n",
+]
+
+
+@pytest.mark.parametrize("text", BAD_SHAPES)
+def test_structurally_bad_tokens_file_is_a_config_error(tmp_path, text):
+    f = tmp_path / "t.yaml"
+    f.write_text(text)
+    with pytest.raises(AuthConfigError) as exc:
+        TokenStore.load(f)
+    assert "a" * 64 not in str(exc.value) and "2027-13-45" not in str(exc.value)
+
+
+@pytest.mark.parametrize("text", BAD_SHAPES)
+def test_reload_refuses_a_structurally_bad_file_with_422(tmp_path, agent, text):
+    c, plane = _app(tmp_path, agent, admin_writes=True)
+    (tmp_path / "tokens.yaml").write_text(text)
+    r = c.post("/v1/tokens/reload", headers=H("op"))
+    assert r.status_code == 422 and "previous tokens still active" in r.json()["detail"], r.text
+    assert "a" * 64 not in r.text
+    assert c.get("/v1/whoami", headers=H("op2")).status_code == 200
+    assert _control(plane, "aab.tokens.reload") == []
+
+
+@pytest.mark.parametrize("text", BAD_SHAPES + ["tokens: [", "tokens:\n- {name: a/b, sha256: '" + "a" * 64 + "', roles: [pep]}\n"])
+def test_serve_refuses_a_bad_tokens_file_with_one_line(tmp_path, monkeypatch, capsys, text):
+    import uvicorn
+
+    f = tmp_path / "tokens.yaml"
+    f.write_text(text)
+    for var, val in (("AAB_SIGNING_KEY", "k.pem"), ("AAB_POLICY", "p.yaml"), ("AAB_TOKENS_FILE", str(f))):
+        monkeypatch.setenv(var, val)
+    monkeypatch.setattr(uvicorn, "run", lambda *a, **kw: pytest.fail("started with a bad tokens file"))
+    with pytest.raises(SystemExit) as exc:
+        cli.cmd_serve(argparse.Namespace(host="127.0.0.1", port=0))
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert err.startswith("aab: AAB_TOKENS_FILE rejected: ") and err.count("\n") == 1
+    assert "Traceback" not in err and "a" * 64 not in err
+
+
+def test_cli_unfreeze_no_step_up_for_a_responder_token(env, monkeypatch, capsys):
+    c, plane = env
+
+    def call_as(tok):
+        def _call(method, path, **kw):
+            r = c.request(method, path, headers=H(tok), **kw)
+            if r.status_code >= 400:
+                cli._die(f"{method} {path}: HTTP {r.status_code}: {r.text[:500]}", 1)
+            return r.json()
+        return _call
+
+    monkeypatch.setattr(cli, "_interactive", lambda: False)  # no terminal: a script
+    args = cli.build_parser().parse_args(["unfreeze", "--class", "research-agent", "--no-step-up", "--reason", "contained"])
+    c.post("/v1/freeze", json=CLS, headers=H("resp"))
+    monkeypatch.setattr(cli, "_call", call_as("resp"))
+    args.fn(args)
+    rec = _control(plane, "aab.unfreeze")[-1]
+    assert rec["role"] == "responder" and "step_up" not in rec and rec["reason"] == "contained"
+    # The node still refuses an operator token without a step-up.
+    c.post("/v1/freeze", json=CLS, headers=H("op"))
+    monkeypatch.setattr(cli, "_call", call_as("op"))
+    with pytest.raises(SystemExit):
+        args.fn(args)
+    assert "step-up required" in capsys.readouterr().err
+    # Without --no-step-up and without a terminal the CLI refuses before sending anything.
+    plain = cli.build_parser().parse_args(["unfreeze", "--class", "research-agent"])
+    with pytest.raises(SystemExit):
+        plain.fn(plain)
+    assert "needs a step-up" in capsys.readouterr().err
+
+
+def test_reload_with_nothing_changed_records_nothing(tmp_path, agent):
+    c, plane = _app(tmp_path, agent, admin_writes=True)
+    r = c.post("/v1/tokens/reload", json={"reason": "just checking"}, headers=H("op"))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["unchanged"] is True and body["recorded"] is None and body["count"] == len(TOKENS)
+    assert body["added"] == body["removed"] == body["changed"] == []
+    assert _control(plane, "aab.tokens.reload") == []
+    _write_tokens(tmp_path / "tokens.yaml", extra=[OPRESP])
+    r = c.post("/v1/tokens/reload", headers=H("op"))
+    assert r.json()["unchanged"] is False and r.json()["added"] == ["agentxdr-legacy"]
+    assert len(_control(plane, "aab.tokens.reload")) == 1
