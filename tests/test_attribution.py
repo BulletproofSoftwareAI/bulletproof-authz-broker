@@ -238,6 +238,9 @@ def test_console_names_the_same_constants():
     assert f'const UNVERIFIED = "{UNVERIFIED_PREFIX}";' in rule
     assert f'const BINDING_REASON = "{BINDING_REASON}";' in rule
     assert f"const UNBOUND_DETAILS = {json.dumps(list(UNBOUND_DETAILS), separators=(', ', ': '))};" in rule
+    from aab.attribution import INSTANCE_OWNED_DETAIL
+
+    assert f'const INSTANCE_OWNED_DETAIL = "{INSTANCE_OWNED_DETAIL}";' in rule
 
 
 def test_engine_denies_unbound_identities_with_the_listed_details():
@@ -255,6 +258,7 @@ def test_console_shows_an_unverified_caller_under_the_label(tmp_path):
         "unbound": {"kind": "decision", "reason": BINDING_REASON, "detail": UNBOUND_DETAILS[1], "principal": {**VALID["principal"], "identity": {"verified": True}}},
         "version": {"kind": "decision", "reason": BINDING_REASON, "detail": "agent version is not pinned in policy", "principal": {**VALID["principal"], "identity": {"verified": True}}},
         "control": {"kind": "control", "principal": {"agent_class": NAMED_CLASS, "agent_instance": NAMED}},
+        "owned": {"kind": "decision", "reason": BINDING_REASON, "detail": "agent_instance is bound to another identity", "principal": {**VALID["principal"], "identity": {"verified": True}}},
     }
     script = tmp_path / "rule.js"
     script.write_text(_console_rule() + f"\nconst cases = {json.dumps(cases)};\n"
@@ -266,3 +270,4 @@ def test_console_shows_an_unverified_caller_under_the_label(tmp_path):
     assert got["unbound"] == [UNVERIFIED_PREFIX + NAMED_CLASS, UNVERIFIED_PREFIX + NAMED, False]
     assert got["version"] == [NAMED_CLASS, NAMED, True]
     assert got["control"] == [NAMED_CLASS, NAMED, True]
+    assert got["owned"] == [NAMED_CLASS, UNVERIFIED_PREFIX + NAMED, True]  # the class held; the instance did not

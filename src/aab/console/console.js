@@ -125,10 +125,12 @@ function attributable(d) {
   if (id && id.verified === false) return false;
   return !(d.reason === BINDING_REASON && UNBOUND_DETAILS.includes(d.detail));
 }
+// True unless the record's agent_instance claim did not hold (an instance-owned denial included).
+const instanceAttributable = (d) => attributable(d) && !((d.kind || "decision") === "decision" && d.reason === BINDING_REASON && d.detail === INSTANCE_OWNED_DETAIL);
 const principal = (d) => {
   const p = d.principal || {};
   if (!attributable(d)) return { ...p, agent_class: unverifiedLabel(p.agent_class), agent_instance: unverifiedLabel(p.agent_instance), verified: false };
-  if ((d.kind || "decision") === "decision" && d.reason === BINDING_REASON && d.detail === INSTANCE_OWNED_DETAIL) return { ...p, agent_instance: unverifiedLabel(p.agent_instance) };
+  if (!instanceAttributable(d)) return { ...p, agent_instance: unverifiedLabel(p.agent_instance) };
   return p;
 };
 function outcomeChip(d) {
@@ -621,7 +623,7 @@ function openRecord(d) {
       ${isDecision ? `<section><div class="eyebrow mb10">How this was decided</div>${traceFor(d)}</section>` : ""}
       <section class="row">
         <button class="btn" type="button" data-verify-record="${esc(d.seq)}" ${gate("verify")}>Verify signature and chain</button>${api("GET /v1/ledger/verify")}
-        ${inst && attributable(d) ? `<button class="btn bad" type="button" data-freeze-inst="${esc(inst)}" ${gate("freeze")}>${isFrozenInstance(inst) ? "Unfreeze" : "Freeze"} ${esc(inst)}</button>${api(isFrozenInstance(inst) ? "POST /v1/unfreeze" : "POST /v1/freeze")}` : ""}
+        ${inst && instanceAttributable(d) ? `<button class="btn bad" type="button" data-freeze-inst="${esc(inst)}" ${gate("freeze")}>${isFrozenInstance(inst) ? "Unfreeze" : "Freeze"} ${esc(inst)}</button>${api(isFrozenInstance(inst) ? "POST /v1/unfreeze" : "POST /v1/freeze")}` : ""}
         ${inst ? `<button class="btn" type="button" data-replay="${esc(inst)}" ${gate("feed")}>Replay this instance</button>${api("GET /v1/replay")}` : ""}
       </section>
       <div id="drawer-slot"></div>

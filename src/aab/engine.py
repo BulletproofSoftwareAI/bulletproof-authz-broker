@@ -331,6 +331,10 @@ class ControlPlane:
         """
         target: dict[str, Any] = {"agent_instance": agent_instance}
         if owner:
+            # Only an identity the current policy binds: a typo or an unbound
+            # subject would hand the name straight back to the squatter.
+            if owner.startswith("unverified:") or self._stale_now(ASSIGNED_SCHEME, owner):
+                raise ValueError("owner must be an identity subject the current policy binds")
             target["owner"] = owner
         with self._lock:
             rec = self.ledger.append(
@@ -353,19 +357,26 @@ class ControlPlane:
     def _stale_owner(policy: Policy) -> Callable[[str, str], bool]:
         """Is an instance owner no longer bound in ``policy`` (its key rotated out)?
 
-        A key bound by name is current while some class lists it. A card key
-        cannot be checked by name (it is bound through its issuer), so it stays
-        current while the policy trusts any card issuer: conservative, since a
-        rotated card key then needs an operator release.
+        Judged by the subject alone, whatever scheme first claimed the name: a
+        subject bound by name is current while some class lists it; a did:key
+        subject is also current while the policy trusts any card issuer, since
+        it may be bound through a card (the broker cannot tell from policy which
+        keys an issuer vouches for). Conservative: a rotated card key keeps its
+        names until an operator releases them.
         """
         has_issuers = any(b.startswith("card-issuer:") for a in policy.agents.values() for b in a.identities)
 
-        def stale(scheme: str, subject: str) -> bool:
+        def stale(_scheme: str, subject: str) -> bool:
             if subject in policy.direct_bindings:
                 return False
-            return not (has_issuers and scheme in ("agent-card", ASSIGNED_SCHEME))
+            return not (has_issuers and subject.startswith("did:key:"))
 
         return stale
+
+    def _stale_now(self, scheme: str, subject: str) -> bool:
+        """``_stale_owner`` against the policy active at this instant (read under
+        the ledger lock), so a claim racing a reload uses the newest policy."""
+        return self._stale_owner(self.policy)(scheme, subject)
 
     def is_frozen(self, agent_class: str, agent_instance: str) -> bool:
         return agent_instance in self.state.frozen_instances or agent_class in self.state.frozen_classes
@@ -665,7 +676,7 @@ class ControlPlane:
         # The claim is made here, before the intent, chain and authorize steps,
         # so a call those deny has still claimed its name (backfill agrees).
         owner = instance_owner(v.subject)
-        if self.ledger.claim_instance(req.principal.agent_instance, owner, v.scheme, req.principal.agent_class, stale=self._stale_owner(policy)) != owner:
+        if self.ledger.claim_instance(req.principal.agent_instance, owner, v.scheme, req.principal.agent_class, stale=self._stale_now) != owner:
             return Outcome("deny", REASONS["binding"], hard=True, detail=INSTANCE_OWNED_DETAIL)
         if self.is_frozen(req.principal.agent_class, req.principal.agent_instance):
             return Outcome("deny", REASONS["frozen"], hard=True)

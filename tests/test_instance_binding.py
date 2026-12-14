@@ -181,9 +181,11 @@ def test_squatter_denials_are_not_charged_to_the_owner(tmp_path):
     assert len(filed) == 3 and all(r["principal"]["agent_class"] == "writer-agent" for r in filed)
     # The class claim held: the squatter's class sees its own probing.
     assert len([r for r in plane.ledger.replay(agent_class="writer-agent") if r["kind"] == "decision"]) == 3
-    from aab.attribution import attributed_principal
+    from aab.attribution import attributable, attributed_principal, instance_attributable
     p = attributed_principal(filed[0])
     assert (p["agent_class"], p["agent_instance"]) == ("writer-agent", "unverified:victim")
+    assert attributable(filed[0]) and not instance_attributable(filed[0])
+    assert instance_attributable(own[0]) and attributed_principal(own[0])["agent_instance"] == "victim"
 
 
 def test_a_key_bound_by_name_cannot_act_as_another_class_by_card(tmp_path):
@@ -246,11 +248,56 @@ def test_a_rotated_key_frees_its_names(tmp_path):
     assert plane2.decide(new.request(), PEP)["decision"] == "allow"
 
 
-def test_a_still_bound_owner_keeps_its_name(tmp_path):
-    a1, a2 = _two_keys_one_class()
-    plane = make_plane(tmp_path, base_policy(a1, a2))
-    plane.decide(a1.request(), PEP)
-    assert _detail(plane, plane.decide(a2.request(), PEP)) == INSTANCE_OWNED_DETAIL
+def _card_doc(issuer, *direct):
+    grant = {"capabilities": {"db.read": ["get"]}, "ceiling": "internal", "reach": ["internal"]}
+    agents = {"a-agent": {"mode": "enforce", "identities": [f"card-issuer:{issuer.did}"], "grant": grant}}
+    if direct:
+        agents["b-agent"] = {"mode": "enforce", "identities": [d.did for d in direct], "grant": grant}
+    return {"policy_version": "t", "identity": {"agent_card": {"issuers": [issuer.did]}}, "agents": agents}
+
+
+def _card_req(agent, card):
+    from aab.models import DecideRequest
+    from helpers import VERSION
+
+    return DecideRequest.model_validate({
+        "principal": {"agent_class": card["agent_class"], "agent_version": VERSION, "agent_instance": agent.instance,
+                      "identity": {"scheme": "agent-card", "subject": agent.did, "proof": agent.proof(), "card": card}},
+        "action": {"capability": "db.read", "verb": "get"},
+        "resource": {"id": "r", "classification": "internal"}, "context": {"reach": "internal"}, "surface": "a2a"})
+
+
+def test_a_key_moved_from_a_direct_binding_to_a_card_keeps_its_names(tmp_path):
+    from aab.cards import issue_card
+    from aab.crypto import SigningKey
+    from helpers import VERSION
+
+    issuer = SigningKey.generate()
+    k = Agent("b-agent", instance="inst-k")
+    other = Agent("b-agent", instance="inst-k")
+    make_plane(tmp_path, _card_doc(issuer, k)).decide(k.request(), PEP)  # claimed as did, bound by name
+    # K is now bound through a card instead; another bound key must not take inst-k.
+    plane = make_plane(tmp_path, _card_doc(issuer, other))
+    assert _detail(plane, plane.decide(other.request(), PEP)) == INSTANCE_OWNED_DETAIL
+    k.agent_class = "a-agent"
+    card = issue_card(issuer, agent_class="a-agent", agent_key=k.did, agent_version=VERSION)
+    assert plane.decide(_card_req(k, card), PEP)["decision"] == "allow"
+
+
+def test_a_card_owner_without_any_trusted_issuer_is_stale(tmp_path):
+    from aab.cards import issue_card
+    from aab.crypto import SigningKey
+    from helpers import VERSION
+
+    issuer = SigningKey.generate()
+    k = Agent("a-agent", instance="inst-c")
+    card = issue_card(issuer, agent_class="a-agent", agent_key=k.did, agent_version=VERSION)
+    first = make_plane(tmp_path, _card_doc(issuer))
+    assert first.decide(_card_req(k, card), PEP)["decision"] == "allow"
+    # The policy stops trusting cards: the card key is bound nowhere, so its name frees up.
+    newcomer = Agent("b-agent", instance="inst-c")
+    plane = make_plane(tmp_path, base_policy(newcomer))
+    assert plane.decide(newcomer.request(), PEP)["decision"] == "allow"
 
 
 def test_release_can_hand_the_name_to_a_named_owner(tmp_path):
@@ -265,6 +312,19 @@ def test_release_can_hand_the_name_to_a_named_owner(tmp_path):
     plane2 = make_plane(tmp_path, base_policy(a1, a2))
     assert _detail(plane2, plane2.decide(a1.request(), PEP)) == INSTANCE_OWNED_DETAIL
     assert plane2.decide(a2.request(), PEP)["decision"] == "allow"
+
+
+def test_release_refuses_an_owner_policy_does_not_bind(tmp_path):
+    a1, a2 = _two_keys_one_class()
+    plane = make_plane(tmp_path, base_policy(a1, a2))
+    plane.decide(a1.request(), PEP)
+    for bad in (a2.did + "x", "unverified:" + a2.did, "spiffe://nowhere/agent"):
+        with pytest.raises(ValueError):
+            plane.release_instance(actor="oncall", agent_instance="inst-x", owner=bad)
+    # Nothing was released or written.
+    assert _detail(plane, plane.decide(a2.request(), PEP)) == INSTANCE_OWNED_DETAIL
+    caps = [c["action"]["capability"] for c in plane.ledger.iter_kind("control")]
+    assert "aab.instance.release" not in caps
 
 
 def test_rebuilt_claims_keep_their_record_time(tmp_path):
@@ -326,3 +386,15 @@ def test_reload_keeps_the_old_policy_when_a_binding_is_shared(tmp_path):
     assert plane.policy.digest == before and plane.policy.agent("writer-agent") is None
     with pytest.raises(PolicyError):
         make_plane(tmp_path, doc)  # nor does a node start on it
+
+
+def test_only_did_key_subjects_ride_on_trusted_card_issuers(tmp_path):
+    """With card issuers trusted, a did:key may be bound through a card; a SPIFFE ID never is."""
+    from aab.crypto import SigningKey
+
+    issuer = SigningKey.generate()
+    k = Agent("b-agent", instance="inst-q")
+    plane = make_plane(tmp_path, _card_doc(issuer, k))
+    with pytest.raises(ValueError):
+        plane.release_instance(actor="oncall", agent_instance="inst-q", owner="spiffe://example.org/agent/x")
+    plane.release_instance(actor="oncall", agent_instance="inst-q", owner=Agent("x").did)  # may hold a card

@@ -46,9 +46,12 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    instance, so views file the instance under `unverified:<name>`; the class
    claim held, so the class keeps them (a detector sees a bound key probing
    other names). A key rotated out of policy no longer holds its names: the
-   next bound key to use one takes it. (A card key, bound through its issuer,
-   cannot be checked that way, so it keeps its names while any card issuer is
-   trusted; a release frees them.) Names may not start with `unverified:`.
+   next bound key to use one takes it. This is judged by the owner's subject
+   against the policy active at the claim: a subject listed in some class is
+   current, and a `did:key` is also current while any card issuer is trusted
+   (it may be bound through a card, which policy cannot show), so a rotated
+   card key keeps its names until a release frees them. Names may not start
+   with `unverified:`, in requests or as freeze and release targets.
    A frozen class or instance is denied here. Hard.
 
    Policy load refuses one identity binding listed under two agent classes
@@ -64,14 +67,17 @@ enforcement points (PEPs) in front of it, all writing to one signed ledger.
    UUID, say). An operator frees a name taken by the wrong agent with `POST
    /v1/instances/release` (a signed control record); its next verified use
    owns it, or, with `owner` (an identity subject), it goes straight to that
-   identity so the squatter cannot take it back. The release does not check
-   that the name was ever used. The claim is made at this step, so a call later denied (intent,
+   identity so the squatter cannot take it back; an `owner` the current policy
+   does not bind is refused (422), so a typo cannot hand the name back. The
+   release does not check that the name was ever used. The claim is made at this step, so a call later denied (intent,
    chain or grant) has still claimed its name. The table keeps one row per
    name ever used and is never pruned, so it grows with the number of distinct
    instance names. It is derived state, outside the signed chain: a ledger
    written before it existed, or copied to a fresh database, is read once at
-   start-up to rebuild it (claims and releases in ledger order, judged
-   against the current policy, each claim keeping its record's time).
+   start-up to rebuild it (claims and releases in ledger order, each claim
+   keeping its record's time). The rebuild judges every past claim against the
+   current policy, not the policy of its day, so after a key was rotated out
+   and back in it can name a different owner than the live table had.
 3. **Intent (email only).** A signed intent must be exactly the request, and
    its `jti` is spent once (see Email below). Hard.
 4. **Chain.** Each delegation link must be a recorded allow of a delegation

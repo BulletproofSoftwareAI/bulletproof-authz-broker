@@ -125,6 +125,22 @@ def test_only_operators_release_instance_names(env):
     assert r.status_code == 200 and r.json()["target"] == {"agent_instance": "x"}
 
 
+def test_release_with_owner_over_http(env, agent):
+    client, plane = env
+    plane.decide(agent.request(), PEP)
+    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did}, headers=H("op"))
+    assert r.status_code == 200 and r.json()["target"]["owner"] == agent.did
+    r = client.post("/v1/instances/release", json={"agent_instance": agent.instance, "owner": agent.did + "x"}, headers=H("op"))
+    assert r.status_code == 422
+
+
+def test_view_labels_are_refused_as_targets(env):
+    client, _ = env
+    assert client.post("/v1/freeze", json={"agent_instance": "unverified:x"}, headers=H("op")).status_code == 422
+    assert client.post("/v1/freeze", json={"agent_class": "unverified:x"}, headers=H("op")).status_code == 422
+    assert client.post("/v1/instances/release", json={"agent_instance": "unverified:x"}, headers=H("op")).status_code == 422
+
+
 def test_operator_records_keep_their_shape(env):
     client, _ = env
     assert "role" not in client.post("/v1/freeze", json=CLS, headers=H("op")).json()
