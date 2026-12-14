@@ -158,6 +158,9 @@ the human actor. Tokens are still created on the node (`aab token create`), neve
 
 ## Web adapter (Phase 1)
 
+Not part of `install.sh` or the suite yet; it is wired into the installer under its
+own plan once a named agent runtime consumes it
+([decision 0001](decisions/0001-adapters-and-federation.md)). To run it yourself:
 Run `bulletproof-markdown-for-agents` reachable from the adapter, with its
 injection envelope on and no hosts marked trusted (the adapter refuses
 unframed content). Set `web.converter_url` in policy; build the adapter with
@@ -165,6 +168,10 @@ unframed content). Set `web.converter_url` in policy; build the adapter with
 `web.read: [get]` and the hosts they may read as reach (`web:*.example.com`).
 
 ## Email adapter (Phase 2)
+
+The email adapter runs beside your organization's mail transfer agent (MTA). It is
+not part of `install.sh` or the suite, which ship no MTA
+([decision 0001](decisions/0001-adapters-and-federation.md)).
 
 Your MTA must, at the boundary:
 
@@ -185,6 +192,12 @@ must equal the From domain or be a parent of it with at least two labels.
 Prefer DMARC results from your MTA, which use the organizational domain.
 
 ## Federation (Phase 3)
+
+Federation is built and inert until you pin a peer: with no `federation.peers`,
+discovery fetches nothing, reports are accepted only from this node, and only the
+classes in `federation.publish` get cards. Opening it in a deployment is a decision
+point ([decision 0001](decisions/0001-adapters-and-federation.md)). To federate two
+nodes:
 
 1. Exchange node ids out of band, and pin each other in `federation.peers`
    with a `ceiling` and a `trust` weight.
