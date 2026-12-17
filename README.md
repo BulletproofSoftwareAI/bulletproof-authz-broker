@@ -2,6 +2,8 @@
 
 The agent authorization control plane for the Bulletproof suite — it decides and enforces **what an authenticated agent may do**, on whose behalf, within what bounds, with a signed, non-repudiable record of every decision.
 
+![bulletproof-authz-broker — overview](docs/media/infographic.png)
+
 Identity providers prove *who* an agent is. This component is the missing layer that enforces *what it may do* under policy — the thing that lets a team safely put autonomous agents into production.
 
 ## Shape
