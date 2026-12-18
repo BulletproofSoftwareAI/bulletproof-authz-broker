@@ -104,7 +104,8 @@ def test_base_path_accepts(value):
 
 @pytest.mark.parametrize(
     "value",
-    ["/", "authz", "/authz/", "//evil.example", "/..", "/.", "/a/../b", "/a b", "/a?x", "/a#x", '/a"><script>', "/.hidden", "/" + "x" * 65, "/x" * 200],
+    ["/", "authz", "/authz/", "//evil.example", "/..", "/.", "/a/../b", "/a b", "/a?x", "/a#x", '/a"><script>', "/.hidden", "/" + "x" * 65, "/x" * 200,
+     "/authz\n/foo", "/a/b\n/c"],
 )
 def test_base_path_refuses(value, plane):
     with pytest.raises(ValueError):
@@ -163,6 +164,16 @@ def test_every_answer_is_no_store_and_nosniff(plane, method, path, headers):
     assert r.headers["cache-control"] == "no-store", (path, r.status_code)
     assert r.headers["x-content-type-options"] == "nosniff", (path, r.status_code)
     assert "set-cookie" not in r.headers
+
+
+def test_an_internal_error_is_no_store_and_nosniff(plane, monkeypatch):
+    def boom(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr("aab.views.policy_view", boom)
+    r = client(plane).get("/v1/policy", headers=H("aud"))
+    assert r.status_code == 500 and r.json()["detail"] == "internal error"
+    assert (r.headers["cache-control"], r.headers["x-content-type-options"]) == ("no-store", "nosniff")
 
 
 @pytest.mark.parametrize("path", ["/v1/escalations/", "/v1/policy/", "/v1/whoami/", "/health/"])

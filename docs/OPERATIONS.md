@@ -281,7 +281,7 @@ and the front door keeps its own cookie's defences (`SameSite`, an `Origin` chec
 Cookies never go to another origin: `include` is not offered.
 
 What the front door should do as well: ask its sign-in on every path under the prefix (page and
-API alike), strip `Authorization` and `Cookie` on whatever it sends to its own sign-in check and
+API alike), strip `Authorization` on what it sends to its own sign-in check (which needs the cookie) and
 `Cookie` on what it relays to the node, drop `Set-Cookie` from the node's answers, allow `GET`
 (plus `POST` to the two console paths) and nothing else for a read-only console, and match paths
 exactly. Every answer from the node already carries `Cache-Control: no-store` and

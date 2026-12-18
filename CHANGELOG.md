@@ -28,6 +28,15 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 - **Every answer carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`**, not
   only the console's files: the API's JSON (policy, ledger records, token metadata), 401s, 403s
   and 404s included.
+- **Stricter cross-site check on writes.** `Origin` or `Sec-Fetch-Site` sent twice is refused;
+  `Sec-Fetch-Site: same-origin` no longer vouches for an `Origin` naming another host; an
+  `Origin` with a query, fragment or user part is refused; and `Origin` must use the scheme the
+  request arrived on (an `https://` page behind a TLS proxy that does not forward the scheme to a
+  trusting server needs `AAB_CONSOLE_ORIGINS`).
+- **Console records under one lock.** A burst of concurrent sign-ins, sign-outs or exports records
+  once per token per window; sign-out checks the token before it reads the body (401, not 422).
+- **`AAB_CONSOLE_BASE_PATH` segments are matched with `\A…\Z`**, so an embedded newline is refused;
+  a 500 also carries `no-store` and `nosniff`.
 - **No slash redirects.** `redirect_slashes` is off: `GET /v1/escalations/` is a 404, not a 307
   that names a URL before any token is checked.
 - **Which writes `AAB_ADMIN_WRITES` covers is now pinned.** A test lists every route that is not
