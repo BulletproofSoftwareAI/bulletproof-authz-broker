@@ -66,10 +66,12 @@ PDP:
 | `AAB_ALLOW_DEV_CREDENTIALS=1` | Development only: allow `dev://` credential refs |
 | `AAB_SIEM_URL`, `AAB_SIEM_TOKEN` | Forward every ledger record to the SIEM (best effort, bounded queue) |
 | `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/check` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
-| `AAB_ADMIN_WRITES=1` | Let operators enroll agents, apply proposed grants and reload the tokens file over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead. Emergency actions (freeze, unfreeze, instance release, token revoke) do not need it |
+| `AAB_ADMIN_WRITES=1` | Let operators enroll agents, apply proposed grants and reload the tokens file over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead. Emergency actions (freeze, unfreeze, instance release, token revoke) do not need it; "Which writes AAB_ADMIN_WRITES covers" lists every write and why |
 | `AAB_CONSOLE_IDLE_MINUTES` | Minutes without a person's input (pointer, key, wheel, touch) before the console signs out and records why; background polling does not count. Default 15, 0 turns it off, at most 1440 |
 | `AAB_CONSOLE_ORIGINS` | Comma-separated exact origins (`scheme://host[:port]`) allowed to send writes when a proxy in front of the broker rewrites `Host`, for a console embedded behind another front end. Empty by default; same-origin use needs nothing |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
+| `AAB_CONSOLE_BASE_PATH` | The path a front door serves this node under, such as `/authz` (empty by default: the node is reached at the root). The front door strips it before relaying, so the node's routes do not move; the node writes it into the console page, which then sends every API call under it. `/` and URL-safe segments only, no trailing slash, no `.` or `..`; anything else stops `aab serve` with one line. See "Console behind a front door" |
+| `AAB_CONSOLE_CREDENTIALS` | `omit` (default) or `same-origin`: whether the console's requests carry this origin's own cookies, for a front door that signs people in with a cookie. The node never reads a cookie; every API call still needs the bearer token. `include` is not offered. See "Console behind a front door" |
 
 ### AgentXDR hold check
 
@@ -219,6 +221,71 @@ A write that a browser marks as coming from another site (`Sec-Fetch-Site: cross
 `same-site`), or, from a browser without that header, whose `Origin` is not this host, is refused
 with 403 before the token is checked. Requests that carry neither header (the `aab` CLI,
 enforcement points, AgentXDR) are not affected.
+
+### A read-only console token
+
+The `auditor` role is the read-only one: `aab token create NAME --roles auditor`. It reads what the
+console shows (decisions, stats, spend, freezes, enforcement points, tokens, the ledger and its
+verification, federation quarantine) and can sign in and out of the console, which only adds a
+signed record. Every write answers it 403 `token lacks the required role`, with admin writes on or
+off (pinned by `tests/test_console_front_door.py`), and the console disables every write control
+for it. Give a console that must not change anything an auditor token, never an operator one: a
+token pasted into a browser is only as safe as every page on that origin.
+
+### Which writes AAB_ADMIN_WRITES covers
+
+`AAB_ADMIN_WRITES` guards the calls that change the node's configuration from the API: the policy
+file and the token set. The others stay role-gated, because the `aab` CLI itself makes them over the
+API (so turning writes off must not take them away), because they are incident response or a
+person's approval rather than configuration, and because each is a signed control record. A test
+lists every route that is not a plain read and fails when a new one is not classified here.
+
+| Write | Who | With `AAB_ADMIN_WRITES` off |
+|---|---|---|
+| `POST /v1/agents`, `POST /v1/policy/propose/apply`, `POST /v1/tokens/reload` | operator | 403 with the CLI command |
+| `POST /v1/freeze`, `POST /v1/unfreeze` | operator (unfreeze steps up), responder | allowed: containment, and AgentXDR's machine contract |
+| `POST /v1/instances/release`, `POST /v1/tokens/{name}/revoke` | operator, step-up | allowed: emergencies (`aab token revoke`) |
+| `POST /v1/policy/reload` | operator | allowed: activates the file the host wrote, which is how `aab enroll` and `aab propose --apply` take effect |
+| `POST /v1/escalations/{id}/approve`, `…/reject` | approver | allowed: a person's decision (`aab approve`, `aab reject`) |
+| `POST /v1/federation/discover` | operator | allowed: fetches peers' signed cards into quarantine and reputation |
+| `POST /v1/decide`, `/v1/credentials/redeem`, `/v1/observations`, `/v1/outages` | pep | allowed: the enforcement points' data plane |
+| `POST /v1/console/signin`, `/v1/console/signout` | operator, approver, auditor | allowed: adds a coalesced signed record only |
+| `POST /v1/decisions/verify` | none | allowed: verifies signatures, changes nothing |
+| `POST /v1/federation/reports` | a peer's signature | allowed: a signed reputation report |
+
+A deployment that must not change anything from a browser gives the browser an auditor token and
+refuses every method but `GET` (and the two console `POST`s) at its front door.
+
+### Console behind a front door
+
+A front door (a reverse proxy with its own sign-in, usually a cookie) can serve the console and
+its API under a prefix on its own origin:
+
+- `AAB_CONSOLE_BASE_PATH=/authz`. The front door relays `/authz/...` to the node with the prefix
+  stripped (`/authz/console/` to `/console/`, `/authz/v1/policy` to `/v1/policy`). The node writes
+  the prefix into the page it serves (the `bp-console-base` meta tag), and the console sends every
+  call, `/health` included, under it. `GET /console` redirects to `/authz/console/`.
+- `AAB_CONSOLE_CREDENTIALS=same-origin`. The console's requests also carry the origin's own
+  cookies, so the front door can ask "is a person signed in?" on every API path, not only on the
+  page. Without it (`omit`, the default) a front door that redirects an unsigned request to its
+  sign-in page makes every API call fail, because the console never follows a redirect.
+- If the front door rewrites `Host`, list its origin in `AAB_CONSOLE_ORIGINS`.
+
+Why `same-origin` keeps cross-site request forgery closed: the node never reads a cookie. Every
+API call still needs the bearer token in the `Authorization` header, which only the console's own
+memory holds and which no other site can make a browser attach. The cookie answers the front
+door's question and grants nothing at the node; what another site could make a browser send with
+that cookie it could send before, since the setting changes only what the console's own requests
+carry. The node still refuses writes a browser marks as cross-site (`Sec-Fetch-Site`, `Origin`),
+and the front door keeps its own cookie's defences (`SameSite`, an `Origin` check on writes).
+Cookies never go to another origin: `include` is not offered.
+
+What the front door should do as well: ask its sign-in on every path under the prefix (page and
+API alike), strip `Authorization` and `Cookie` on whatever it sends to its own sign-in check and
+`Cookie` on what it relays to the node, drop `Set-Cookie` from the node's answers, allow `GET`
+(plus `POST` to the two console paths) and nothing else for a read-only console, and match paths
+exactly. Every answer from the node already carries `Cache-Control: no-store` and
+`X-Content-Type-Options: nosniff`, and a trailing slash is a 404, never a redirect.
 
 ## Day-2
 

@@ -6,6 +6,35 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## Unreleased
 
+### Added (console behind a front door)
+
+- **`AAB_CONSOLE_BASE_PATH`** (for example `/authz`): the node writes the prefix into the console
+  page (`bp-console-base` meta tag) and the console sends every call, `/health` included, under it;
+  `GET /console` redirects under it. The node's own routes do not move: the front door strips the
+  prefix. Empty by default, so a standalone node is unchanged. A malformed value stops `aab serve`.
+- **`AAB_CONSOLE_CREDENTIALS=same-origin`** (default `omit`, unchanged): the console's requests
+  also carry the origin's own cookies, so a front door with a cookie sign-in can ask for it on
+  every API path. The node never reads a cookie and every call still needs the bearer token, so
+  cross-site request forgery stays closed (docs/OPERATIONS.md, "Console behind a front door").
+  `include` is not offered.
+- **Console kit version 2** (`kit.js`): reads both settings from the page; a malformed base is
+  ignored and anything but `same-origin` means `omit`. Copy it into bulletproof-agentxdr
+  unchanged and update `KIT_SHA256` there to
+  `c8d17709e85a62b3d93cd82767feb94fb624076bf308fb1e9b1565a9c71efe19` (AgentXDR's page has no
+  meta tags, so its behaviour does not change).
+
+### Security
+
+- **Every answer carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`**, not
+  only the console's files: the API's JSON (policy, ledger records, token metadata), 401s, 403s
+  and 404s included.
+- **No slash redirects.** `redirect_slashes` is off: `GET /v1/escalations/` is a 404, not a 307
+  that names a URL before any token is checked.
+- **Which writes `AAB_ADMIN_WRITES` covers is now pinned.** A test lists every route that is not
+  a plain read and fails when a new one is not classified; docs/OPERATIONS.md says why each
+  role-gated write stays on with admin writes off, and that an `auditor` token (the read-only
+  console token, `aab token create NAME --roles auditor`) is refused on every one of them.
+
 ### Security (admin consoles plan, Phase 0)
 
 - **Console activity is on the ledger.** `POST /v1/console/signin` (operator, approver or
