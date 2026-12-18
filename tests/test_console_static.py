@@ -145,7 +145,10 @@ def test_token_is_never_persisted(name: str) -> None:
 
 def test_only_the_kit_sends_requests() -> None:
     kit = strip_js_comments(read("kit.js"))
-    assert 'credentials: "omit"' in kit, "fetch must not send ambient credentials"
+    # Ambient credentials: "omit" unless the page (filled in by the node) asks for "same-origin";
+    # never "include", so no cookie ever goes to another origin.
+    assert 'credentials: CREDENTIALS' in kit and '"include"' not in kit
+    assert '=== "same-origin" ? "same-origin" : "omit"' in kit, "fetch must default to no ambient credentials"
     assert 'redirect: "error"' in kit and 'cache: "no-store"' in kit
     assert "fetch(" not in strip_js_comments(read("console.js")), "the console sends through KIT.send only"
 
