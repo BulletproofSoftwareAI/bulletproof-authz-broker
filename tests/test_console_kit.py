@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 KIT = Path(__file__).resolve().parent.parent / "src" / "aab" / "console" / "kit.js"
-KIT_VERSION = "1"
-KIT_SHA256 = "339dfdf55ecbf2653de91abd425e40929f9c791745e1dbb914e2cb5f81fa0dd3"
+KIT_VERSION = "2"
+KIT_SHA256 = "c8d17709e85a62b3d93cd82767feb94fb624076bf308fb1e9b1565a9c71efe19"
 
 
 def test_kit_matches_its_pinned_hash() -> None:

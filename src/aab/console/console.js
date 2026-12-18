@@ -4,8 +4,10 @@
  * a strict CSP (no inline script or style, no other host). The API token, idle sign-out, sending a
  * request and HTML escaping come from the shared console kit (kit.js, loaded first): the token lives in
  * one variable in the kit's closure, never in localStorage, sessionStorage or a cookie, so reloading the
- * page signs you out and there is no ambient credential for a cross-site request to ride on. Every
- * string from the server is escaped before it is put into HTML.
+ * page signs you out and there is no ambient credential for a cross-site request to ride on. Paths here
+ * are the node's own; behind a front door the kit puts them under the page's base path (the node fills
+ * it in, AAB_CONSOLE_BASE_PATH) and may send the front door's own cookie (AAB_CONSOLE_CREDENTIALS), which
+ * the node never reads. Every string from the server is escaped before it is put into HTML.
  */
 (() => {
 "use strict";

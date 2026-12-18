@@ -156,6 +156,49 @@ def parse_origins(value: Optional[str]) -> frozenset[str]:
     return frozenset(out)
 
 
+#: One segment of AAB_CONSOLE_BASE_PATH: URL-safe characters only, so the value needs no escaping
+#: in the page or in a URL, and never a "." or ".." segment.
+_BASE_SEGMENT = re.compile(r"^[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,63}$")
+#: The fetch credentials modes a deployment may choose for the console (never "include").
+CONSOLE_CREDENTIALS = ("omit", "same-origin")
+#: The two placeholders in the console's index.html that the node fills in when it serves the page.
+_BASE_META = '<meta name="bp-console-base" content="">'
+_CREDENTIALS_META = '<meta name="bp-console-credentials" content="omit">'
+
+
+def parse_base_path(value: Optional[str]) -> str:
+    """AAB_CONSOLE_BASE_PATH: the path a front door serves this node under, e.g. ``/authz``.
+
+    Empty (the default) means the node is reached at the root, as before. Otherwise ``/`` and one
+    or more segments of URL-safe characters, no trailing slash, no ``.`` or ``..``. The front door
+    strips the prefix before it relays a request: the node's own routes do not move. The console
+    page is told the prefix (index.html's ``bp-console-base`` meta tag) and sends every API call under it.
+    """
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if not value.startswith("/") or value.endswith("/") or len(value) > 256:
+        raise ValueError(f"AAB_CONSOLE_BASE_PATH must be empty or /segment[/segment...] with no trailing slash: {value!r}")
+    for seg in value[1:].split("/"):
+        if not _BASE_SEGMENT.match(seg) or seg in (".", ".."):
+            raise ValueError(f"AAB_CONSOLE_BASE_PATH has a segment that is not URL-safe: {value!r}")
+    return value
+
+
+def parse_console_credentials(value: Optional[str]) -> str:
+    """AAB_CONSOLE_CREDENTIALS: ``omit`` (the default) or ``same-origin``.
+
+    ``same-origin`` lets the console's requests carry the cookies of its own origin, for a front
+    door whose own sign-in is a cookie and which asks for it on every path it relays here. The
+    node never reads a cookie: every API call still needs the bearer token. ``include`` (cookies
+    to another origin) is not offered.
+    """
+    value = (value or "").strip() or "omit"
+    if value not in CONSOLE_CREDENTIALS:
+        raise ValueError(f"AAB_CONSOLE_CREDENTIALS must be one of {', '.join(CONSOLE_CREDENTIALS)}: {value!r}")
+    return value
+
+
 def parse_idle_minutes(value: Optional[str]) -> int:
     """AAB_CONSOLE_IDLE_MINUTES: whole minutes, 0 turns idle sign-out off, at most 24 hours."""
     if value is None or value.strip() == "":
@@ -358,13 +401,20 @@ def create_app(
     console_origins: frozenset[str] = frozenset(),
     export_min_interval_s: float = EXPORT_MIN_INTERVAL_S,
     tokens_path: Optional[str | os.PathLike] = None,
+    console_base_path: str = "",
+    console_credentials: str = "omit",
 ) -> FastAPI:
+    console_base_path = parse_base_path(console_base_path)
+    console_credentials = parse_console_credentials(console_credentials)
     app = FastAPI(
         title="Agent Authorization Broker",
         version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        # No automatic slash redirect: a request for /v1/escalations/ is a 404, not a 307 that
+        # names a URL before any token was checked.
+        redirect_slashes=False,
     )
     app.state.plane = plane
     app.state.tokens = tokens
@@ -422,8 +472,14 @@ def create_app(
     async def _refuse_cross_site_writes(request: Request, call_next):
         why = cross_site_refusal(request.method, request.headers, app.state.console_origins)
         if why is not None:
-            return JSONResponse(status_code=403, content={"detail": why})
-        return await call_next(request)
+            response = JSONResponse(status_code=403, content={"detail": why})
+        else:
+            response = await call_next(request)
+        # Every answer, not only the console's files: nothing the API returns (policy, ledger
+        # records, token metadata) is kept by a browser or proxy cache, and nothing is sniffed.
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
     @app.exception_handler(WritesDisabled)
     async def _writes_disabled(_req: Request, exc: WritesDisabled) -> JSONResponse:
@@ -876,12 +932,24 @@ def create_app(
 
     @app.get("/console", include_in_schema=False)
     def console_root_redirect() -> RedirectResponse:
-        # A trailing slash makes the page's relative asset URLs resolve under /console/.
-        return RedirectResponse("/console/", status_code=307, headers=CONSOLE_HEADERS)
+        # A trailing slash makes the page's relative asset URLs resolve under /console/; behind a
+        # front door that strips AAB_CONSOLE_BASE_PATH, the browser's URL carries that prefix.
+        return RedirectResponse(f"{console_base_path}/console/", status_code=307, headers=CONSOLE_HEADERS)
 
     @app.get("/console/", include_in_schema=False)
     def console_index() -> Response:
         return console_file("index.html")
+
+    def fill_index(page: bytes) -> bytes:
+        """index.html with this deployment's base path and credentials mode in its two meta tags.
+
+        Both values were validated at startup (URL-safe characters only), so they need no escaping.
+        A page without the placeholders (an AAB_CONSOLE_DIR of its own) is served unchanged.
+        """
+        text = page.decode("utf-8")
+        text = text.replace(_BASE_META, f'<meta name="bp-console-base" content="{console_base_path}">', 1)
+        text = text.replace(_CREDENTIALS_META, f'<meta name="bp-console-credentials" content="{console_credentials}">', 1)
+        return text.encode("utf-8")
 
     @app.get("/console/{name}", include_in_schema=False)
     def console_file(name: str) -> Response:
@@ -889,7 +957,10 @@ def create_app(
         f = console_root / name
         if not m or not f.is_file():
             return JSONResponse({"detail": "not found"}, status_code=404, headers=CONSOLE_HEADERS)
-        return Response(f.read_bytes(), media_type=_CONSOLE_TYPES[m.group(1)], headers=CONSOLE_HEADERS)
+        body = f.read_bytes()
+        if name == "index.html":
+            body = fill_index(body)
+        return Response(body, media_type=_CONSOLE_TYPES[m.group(1)], headers=CONSOLE_HEADERS)
 
     for router in extra_routers:
         app.include_router(router)
@@ -918,4 +989,6 @@ def app_from_env() -> FastAPI:
         console_idle_s=parse_idle_minutes(os.environ.get("AAB_CONSOLE_IDLE_MINUTES")),
         console_origins=parse_origins(os.environ.get("AAB_CONSOLE_ORIGINS")),
         tokens_path=tokens_path,
+        console_base_path=parse_base_path(os.environ.get("AAB_CONSOLE_BASE_PATH")),
+        console_credentials=parse_console_credentials(os.environ.get("AAB_CONSOLE_CREDENTIALS")),
     )
