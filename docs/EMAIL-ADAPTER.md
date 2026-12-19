@@ -153,8 +153,8 @@ Then check the broker connection exactly as the script will make it (TLS, token,
 It prints `broker reachable as email-adapter; node id matches` and exits 0.
 
 Any other output from either command means the MTA would defer messages: fix it before
-step 5. A line starting `4.3.5` is a settings problem; `/var/spool/aab-email/errors.jsonl`
-says which. `4.4.1 broker not reached: ConnectError` while the broker is up usually means the
+step 5. A line starting `4.3.5` is a settings problem; the line names the error, and for a
+delivery `/var/spool/aab-email/errors.jsonl` has the detail. `4.4.1 broker not reached: ConnectError` while the broker is up usually means the
 proxy's CA is not trusted: set `ca_file`. `4.4.1 broker refused the token` means the token is
 wrong, expired or revoked.
 
@@ -186,23 +186,20 @@ transport_maps = hash:/etc/postfix/transport
 The address must also be one Postfix accepts at `RCPT TO`: by default it rejects unknown
 local recipients (`local_recipient_maps`), so list it there or in your virtual maps.
 
-Remove forged `Authentication-Results` that claim your authserv-id before they reach the
-adapter. With Postfix, a `header_checks` rule (replace `mx.example.org` with your id). It
-drops every incoming `Authentication-Results` that mentions your id anywhere, including one
-that hides it after a comment (`Authentication-Results: (x) mx.example.org; …`) or a folded
-line (`[\s\S]` also matches the line breaks of a folded header), and every one holding an
-RFC 2047 encoded word (`=?`), which the adapter would decode into your id; dropping a
-foreign server's header that mentions it costs nothing, since the adapter trusts only yours:
+Remove every `Authentication-Results` the message arrives with, before it reaches the
+adapter. The only one the adapter should trust is the one your own milter adds, and Postfix
+inspects headers that milters add with a separate table, `milter_header_checks`, not with
+`header_checks`. So one rule removes every forgery, however it spells your id (comments,
+folding, encoded words), and costs nothing:
 
 ```text
 # /etc/postfix/main.cf
 header_checks = pcre:/etc/postfix/header_checks
 # /etc/postfix/header_checks
-/^Authentication-Results:[\s\S]*(mx\.example\.org|=\?)/   IGNORE
+/^Authentication-Results:/   IGNORE
 ```
 
-Postfix inspects headers that milters add with a separate table, `milter_header_checks`, so
-this rule leaves the header your own milter (for example OpenDKIM or OpenDMARC) adds. Check
+This rule leaves the header your own milter (for example OpenDKIM or OpenDMARC) adds. Check
 that on a real message after wiring. A message your milter skipped (for example under
 `milter_default_action = accept`) then has no trusted header, so its sender is unverified
 and the mail is quarantined: the safe outcome.
@@ -290,19 +287,27 @@ def allowed(line: dict):
     except (PortableDecisionError, KeyError, TypeError, ValueError, AttributeError, IndexError):
         return None
 
-# Act on d["action"], d["resource"]["id"] and intent["params"].
+# Act for d["subject"] (the sender's did), on d["action"], d["resource"]["id"] and intent["params"].
 ```
 
 The broker verified the intent's signature before it decided, and the digest ties that exact
-intent to the signed decision, so an edited amount, type or sender fails the check wherever
-the line was carried.
+intent to the signed decision, so an edit inside `request` fails the check wherever the line
+was carried. Edits to the line's readable copies (`intent_type`, `params`, `sender`,
+`sender_did`) change nothing, because `allowed()` returns only signed values.
+
+A decision expires soon after it is issued (its `expires_at`). `max_age_s` replaces that with
+`issued_at + max_age_s`: set it to the longest delay you accept between the broker's decision
+and the agent acting on it.
 
 Keep the `decision_id`s you have acted on and skip any you have seen: a reader that starts
 again from the top of the file would otherwise act twice.
 
 The spool is `0600` and owned by `aab-email`. Run the agent's reader as that user on the mail
-host, or forward new lines to wherever the agent runs: `allowed()` rejects an invented or
-edited intent line however it was carried. Someone who can write the spool can still delete
+host, or forward new lines to wherever the agent runs over a channel that authenticates the
+mail host and keeps the lines confidential (for example mutually authenticated TLS).
+`allowed()` rejects an invented or edited intent line however it was carried, but triage
+lines are unsigned: whoever can write the channel could insert one showing
+`"sender_verified": true` for any address, and lines hold senders, subjects and excerpts. Someone who can write the spool can still delete
 lines or replay one, so the agent keeps its own record of `decision_id`s. Triage lines are
 unsigned and never actionable.
 

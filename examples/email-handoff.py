@@ -108,7 +108,7 @@ def _read_token(path: str) -> str:
 
 
 def _transport(cfg: dict):
-    """The HTTP transport for the broker: the system's CAs, or only ca_file when it is set."""
+    """The HTTP transport for the broker: the certifi CA bundle, or only ca_file when it is set."""
     import httpx
 
     verify = ssl.create_default_context(cafile=cfg["ca_file"]) if cfg.get("ca_file") else True
