@@ -20,7 +20,7 @@ internet ─▶ your MTA ──────────────▶ hand-off 
                                                                   │
                                               results.jsonl ◀─────┘  owned by the aab-email user (0600)
                                                     │
-                                                    └─▶ your agent: verifies each intent line's signed decision, acts once per decision_id
+                                                    └─▶ your agent, on this host: verifies each intent line's signed decision, acts once per decision_id
 ```
 
 ## What you need
@@ -110,6 +110,7 @@ environment:
   "spool": "/var/spool/aab-email/results.jsonl",
   "outage_journal": "/var/spool/aab-email/outages.jsonl",
   "error_log": "/var/spool/aab-email/errors.jsonl",
+  "ca_file": "/etc/aab-email/broker-ca.pem",
   "timeout_s": 10.0
 }
 ```
@@ -120,6 +121,8 @@ environment:
 - `timeout_s` (default 10, at most 120) must be well above the slowest decision your broker
   gives, including any hold check it makes. See [Retries](#retries-timeouts-and-outages).
 - `error_log` is where the script writes why it deferred a message. Nothing else records it.
+- `ca_file` (optional) is the CA certificate of a TLS proxy signed by your own CA. When it
+  is set, only that CA is trusted for the broker connection; without it, the system's CAs.
 
 ## 4. Check it, before you wire the MTA
 
@@ -138,8 +141,18 @@ The script prints `handled as triage`, then `exit 0`. The spool line has
 `"sender_verified": false` and `"flags"` holding `money_movement`, `urgency` and
 `suspected_phishing`.
 
-Any other output means the MTA would defer every message: fix it before step 5. A line
-starting `4.3.5` is a settings problem; `/var/spool/aab-email/errors.jsonl` says which.
+Then check the broker connection exactly as the script will make it (TLS, token, node id):
+
+```bash
+/opt/aab-email/bin/python /opt/aab-email/email-handoff.py --check-broker /etc/aab-email/handoff.json
+```
+
+It prints `broker reachable as email-adapter; node id matches` and exits 0.
+
+Any other output from either command means the MTA would defer messages: fix it before
+step 5. A line starting `4.3.5` is a settings problem; `/var/spool/aab-email/errors.jsonl`
+says which. `4.4.1 broker not reached: SSLError`, or another TLS error, usually means the
+proxy's CA is not trusted: set `ca_file`.
 
 ## 5. Wire your MTA
 
@@ -170,13 +183,17 @@ The address must also be one Postfix accepts at `RCPT TO`: by default it rejects
 local recipients (`local_recipient_maps`), so list it there or in your virtual maps.
 
 Remove forged `Authentication-Results` that claim your authserv-id before they reach the
-adapter. With Postfix, a `header_checks` rule (replace `mx.example.org` with your id):
+adapter. With Postfix, a `header_checks` rule (replace `mx.example.org` with your id). It
+drops every incoming `Authentication-Results` that mentions your id anywhere, including one
+that hides it after a comment (`Authentication-Results: (x) mx.example.org; …`) or a folded
+line (`[\s\S]` also matches the line breaks of a folded header); dropping a
+foreign server's header that mentions it costs nothing, since the adapter trusts only yours:
 
 ```text
 # /etc/postfix/main.cf
 header_checks = pcre:/etc/postfix/header_checks
 # /etc/postfix/header_checks
-/^Authentication-Results:\s*mx\.example\.org\b/   IGNORE
+/^Authentication-Results:[\s\S]*mx\.example\.org/   IGNORE
 ```
 
 Postfix inspects headers that milters add with a separate table, `milter_header_checks`, so
@@ -236,9 +253,11 @@ The spool is where trust passes from the broker to your agent. A line means:
 | `intent` | `deny` | nothing; `reason` says why (`message replayed`: see above) |
 | `triage` | | nothing: a person reads `subject` and `excerpt` (defanged, fenced) with `sender_verified`, `flags` and `disposition` (`quarantine` or `route` to `queue`). `actionable` is always `false` |
 
-Each intent line carries the broker's signed decision in `decision`. Anyone who can write
-the spool can write a line, so the agent checks the signature against the pinned node id
-before it acts. A decision expires soon after it is issued (its `expires_at`), so the agent checks the
+Each intent line carries the broker's signed decision in `decision`. The signature covers
+the decision, the action (`capability`, `verb`), the resource id, the sender's did
+(`subject`) and the decision id, so the agent acts on those values **from `decision`**, never
+from the line's own copies. It does **not** cover `params` such as an amount: those are only
+as trustworthy as the spool file itself (see below). A decision expires soon after it is issued (its `expires_at`), so the agent checks the
 signature with the longest delay it accepts between receipt and action:
 
 ```python
@@ -251,18 +270,24 @@ def allowed(line: dict) -> bool:
         return False
     try:
         d = verify_portable_decision(line["decision"], {}, self_node=NODE_ID, max_age_s=3600)
-    except (PortableDecisionError, KeyError):
+    except (PortableDecisionError, KeyError, TypeError):
         return False
-    return d["decision"] == "allow" and d["decision_id"] == line["decision_id"]
+    return (d["decision"] == "allow" and d["decision_id"] == line["decision_id"]
+            and d["subject"] == line["sender_did"])
+
+# Then act on line["decision"]["action"] and line["decision"]["resource"]["id"], not on intent_type.
 ```
 
 Keep the `decision_id`s you have acted on and skip any you have seen: a reader that starts
 again from the top of the file would otherwise act twice.
 
-The spool is `0600` and owned by `aab-email`. Run the agent's reader as that user on the mail
-host, or run a forwarder as that user that sends new lines to wherever your agent runs. The
-signature lets the agent detect an edited or invented intent line however it was carried;
-triage lines are unsigned and never actionable.
+The spool is `0600` and owned by `aab-email`, and that file permission is what protects
+`params`. Run the agent's reader on the mail host as the `aab-email` user. If the agent runs
+elsewhere, carry the lines over a channel that authenticates the mail host and protects
+integrity (for example mutually authenticated TLS), and treat anyone who can write the spool
+or that channel as able to change `params`. The decision's signature still lets the agent
+reject an invented intent line or one whose action, resource or sender was changed. Triage
+lines are unsigned and never actionable.
 
 ## Escalations
 

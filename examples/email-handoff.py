@@ -21,8 +21,13 @@ because an MTA usually starts delivery commands with an empty environment
       "spool": "/var/spool/aab-email/results.jsonl",
       "outage_journal": "/var/spool/aab-email/outages.jsonl",
       "error_log": "/var/spool/aab-email/errors.jsonl",
+      "ca_file": "/etc/aab-email/broker-ca.pem",      optional: CA for a private-CA TLS proxy
       "timeout_s": 10.0
     }
+
+Check the broker connection, as the MTA will make it, before wiring the MTA:
+
+    email-handoff.py --check-broker /etc/aab-email/handoff.json
 
 Each message becomes one JSON line in `spool`: a signed intent with the
 broker's decision (allow, escalate or deny), or a triage item for a person.
@@ -53,6 +58,7 @@ import dataclasses
 import ipaddress
 import json
 import os
+import ssl
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -78,7 +84,7 @@ def _settings(path: str) -> dict:
     for key in ("url", "token_file", "node_id", "policy", "spool"):
         if not isinstance(cfg.get(key), str) or not cfg[key]:
             raise ValueError(f"{key!r} must be a non-empty string")
-    for key in ("outage_journal", "error_log"):
+    for key in ("outage_journal", "error_log", "ca_file"):
         if cfg.get(key) is not None and not (isinstance(cfg[key], str) and cfg[key]):
             raise ValueError(f"{key!r} must be a non-empty string when set")
     mailboxes = cfg.get("mailboxes")
@@ -101,6 +107,35 @@ def _read_token(path: str) -> str:
     return Path(path).read_text(encoding="utf-8").strip()
 
 
+def _transport(cfg: dict):
+    """The HTTP transport for the broker: the system's CAs, or only ca_file when it is set."""
+    import httpx
+
+    verify = ssl.create_default_context(cafile=cfg["ca_file"]) if cfg.get("ca_file") else True
+    return httpx.HTTPTransport(verify=verify)
+
+
+def check_broker(cfg: dict) -> tuple[int, str]:
+    """Reach the broker with this script's token and TLS settings, and check it is the pinned node."""
+    import httpx
+
+    try:
+        with httpx.Client(base_url=cfg["url"].rstrip("/"), transport=_transport(cfg),
+                          headers={"Authorization": f"Bearer {_read_token(cfg['token_file'])}"},
+                          timeout=float(cfg.get("timeout_s", 10.0))) as client:
+            resp = client.get("/v1/whoami")
+    except Exception as exc:
+        return EX_TEMPFAIL, f"4.4.1 broker not reached: {type(exc).__name__}"
+    if resp.status_code != 200:
+        return EX_TEMPFAIL, f"4.4.1 broker answered HTTP {resp.status_code}; check the token"
+    body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+    if body.get("node_id") != cfg["node_id"]:
+        return EX_TEMPFAIL, "4.3.5 the broker's node id is not the node_id in the settings"
+    if "pep" not in body.get("roles", []):
+        return EX_TEMPFAIL, "4.3.5 the token does not have the pep role"
+    return EX_OK, f"broker reachable as {body.get('name')}; node id matches"
+
+
 def build_adapter(cfg: dict):
     from aab.pep.client import OutageJournal, PepClient
     from aab.pep.email import EmailAdapter
@@ -114,6 +149,7 @@ def build_adapter(cfg: dict):
         cfg["node_id"],
         timeout_s=float(cfg.get("timeout_s", 10.0)),
         journal=OutageJournal(cfg.get("outage_journal")),
+        transport=_transport(cfg),
     )
     return EmailAdapter(pep, load_policy(cfg["policy"]).email, tuple(cfg["mailboxes"]))
 
@@ -189,8 +225,15 @@ def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tup
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) == 3 and argv[1] == "--check-broker":
+        try:
+            status, line = check_broker(_settings(argv[2]))
+        except Exception as exc:
+            status, line = EX_TEMPFAIL, f"4.3.5 email adapter settings: {type(exc).__name__}"
+        print(line)
+        return status
     if len(argv) != 2:
-        print("4.3.5 usage: email-handoff.py SETTINGS.json < message")
+        print("4.3.5 usage: email-handoff.py [--check-broker] SETTINGS.json < message")
         return EX_TEMPFAIL
     cfg: dict = {}
     try:

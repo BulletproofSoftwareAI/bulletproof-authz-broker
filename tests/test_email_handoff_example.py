@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import os
+import ssl
 import subprocess
 import sys
 from pathlib import Path
@@ -106,6 +107,7 @@ def test_spool_intent_line_carries_a_decision_the_agent_can_verify(tmp_path):
     rec = lines(spool)[0]
     d = rec["decision"]
     assert d["decision_id"] == rec["decision_id"] and d["decision"] == "allow"
+    assert d["subject"] == rec["sender_did"]  # the guide's allowed() compares these
     later = datetime.fromisoformat(d["issued_at"]) + timedelta(hours=1)
     assert verify_portable_decision(d, {}, later, self_node=w["oplane"].node_id, max_age_s=86400)["decision"] == "allow"
     forged = dict(d, decision="allow", reason="forged", decision_id="x")
@@ -173,3 +175,43 @@ def test_main_never_writes_stderr_or_exception_text(tmp_path):
                        capture_output=True, env={})
     assert r.returncode == 75 and r.stdout == b"4.3.5 email adapter settings: ValueError\n" and r.stderr == b"", r
     assert lines(tmp_path / "e.jsonl")[0]["stage"] == "settings"
+
+
+# ---------- review round 2 (Claude Opus) ----------
+
+def _whoami(status=200, body=None):
+    def respond(request):
+        assert request.url.path == "/v1/whoami" and request.headers["authorization"] == "Bearer t"
+        return httpx.Response(status, json=body if body is not None else {})
+    return httpx.MockTransport(respond)
+
+
+def test_check_broker_confirms_the_pinned_node_and_the_pep_role(tmp_path, monkeypatch):
+    cfg = H._settings(_cfg(tmp_path))
+    ok = {"name": "email-adapter", "roles": ["pep"], "node_id": "did:key:z6Mk"}
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=ok))
+    assert H.check_broker(cfg) == (0, "broker reachable as email-adapter; node id matches")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=dict(ok, node_id="did:key:z6Other")))
+    assert H.check_broker(cfg)[1].startswith("4.3.5 the broker's node id")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=dict(ok, roles=["auditor"])))
+    assert H.check_broker(cfg)[1].startswith("4.3.5 the token does not have the pep role")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(status=401))
+    assert H.check_broker(cfg) == (75, "4.4.1 broker answered HTTP 401; check the token")
+
+
+def test_check_broker_reports_a_tls_failure_without_detail(tmp_path):
+    cfg = H._settings(_cfg(tmp_path, ca_file=str(tmp_path / "missing-ca.pem")))
+    status, line = H.check_broker(cfg)
+    assert status == 75 and line == "4.4.1 broker not reached: FileNotFoundError"
+
+
+def test_ca_file_is_the_only_trust_for_the_broker_connection(tmp_path, monkeypatch):
+    seen, real = {}, ssl.create_default_context
+
+    def fake_context(cafile=None):
+        seen["cafile"] = cafile
+        return real()
+
+    monkeypatch.setattr(H.ssl, "create_default_context", fake_context)
+    H._transport({"ca_file": "/etc/aab-email/broker-ca.pem"})
+    assert seen == {"cafile": "/etc/aab-email/broker-ca.pem"}
