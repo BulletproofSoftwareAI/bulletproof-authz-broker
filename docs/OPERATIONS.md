@@ -276,6 +276,10 @@ becomes a non-actionable triage item for the queue named in `email.senders`.
 For outbound mail, `EmailAdapter.compose(...)` returns a sealed message for
 your MTA to send.
 
+The full standalone setup (installing the library on the mail host, the policy's
+`email` keys, the hand-off script `examples/email-handoff.py`, a Postfix pipe
+transport, and how to check it) is [EMAIL-ADAPTER.md](EMAIL-ADAPTER.md).
+
 DKIM alignment is checked without a public-suffix list: the signing domain
 must equal the From domain or be a parent of it with at least two labels.
 Prefer DMARC results from your MTA, which use the organizational domain.

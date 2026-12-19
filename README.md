@@ -48,7 +48,7 @@ What a deployment gets is narrower than what is built. `install.sh` deploys the 
 plane; the suite deploys it with the A2A gateway. The web adapter is wired into the installer later,
 under its own plan, once a named agent runtime will read the web through it. The email
 adapter runs beside an organization's mail server (MTA), which the suite does not ship,
-so it is documented for standalone use only. Federation is inert while no peers are pinned and
+so it is documented for standalone use only ([EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)). Federation is inert while no peers are pinned and
 nothing is published (the default), and opening it is a separate decision. See
 [decision 0001](docs/decisions/0001-adapters-and-federation.md).
 

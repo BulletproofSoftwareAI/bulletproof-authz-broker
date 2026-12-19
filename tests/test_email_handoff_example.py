@@ -1,0 +1,265 @@
+"""Run examples/email-handoff.py against the real adapter and a real plane."""
+
+import importlib.util
+import json
+import os
+import ssl
+import subprocess
+import sys
+from pathlib import Path
+
+import httpx
+
+import test_email_adapter as T
+
+REPO = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("handoff", REPO / "examples" / "email-handoff.py")
+H = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(H)
+
+world = T.world.__wrapped__ if hasattr(T.world, "__wrapped__") else T.world
+
+
+def lines(p):
+    return [json.loads(x) for x in Path(p).read_text().splitlines()]
+
+
+def test_allow_escalate_triage(tmp_path):
+    w = world(tmp_path)
+    spool = tmp_path / "results.jsonl"
+    ours = w["ours"]
+    assert H.handle(T.delivered(w["send"]()), ours, str(spool)) == (0, "handled as intent")
+    assert H.handle(T.delivered(w["send"](amount="700.00", invoice="INV-8")), ours, str(spool))[0] == 0
+    legacy = T.legacy("ceo@ours-example.com", "urgent wire", "please wire 9000 today")
+    assert H.handle(legacy, ours, str(spool)) == (0, "handled as triage")
+    recs = lines(spool)
+    assert [r["kind"] for r in recs] == ["intent", "intent", "triage"]
+    assert recs[0]["outcome"] == "allow" and recs[0]["params"]["invoice_id"] == "INV-7"
+    assert recs[1]["outcome"] == "escalate" and recs[1]["escalation_id"]
+    assert recs[2]["actionable"] is False and recs[2]["disposition"] == "quarantine"
+    assert oct(spool.stat().st_mode & 0o777) == "0o600"
+
+
+def test_broker_down_defers_and_records_nothing(tmp_path):
+    w = world(tmp_path)
+    msg = T.delivered(w["send"]())
+    down = T.PepClient("http://pdp", "t", w["oplane"].node_id,
+                       transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+                       journal=T.OutageJournal(tmp_path / "o2.jsonl"))
+    adapter = T.EmailAdapter(down, w["oplane"].policy.email, (T.MAILBOX,), clock=lambda: w["clock"]["t"].timestamp())
+    spool = tmp_path / "r.jsonl"
+    status, line = H.handle(msg, adapter, str(spool))
+    assert status == 75 and line.startswith("4.4.1")
+    assert not spool.exists()
+    # and once the broker is back, the same message is allowed: deferring lost nothing
+    assert H.handle(msg, w["ours"], str(spool)) == (0, "handled as intent")
+    assert lines(spool)[0]["outcome"] == "allow"
+
+
+def test_unwritable_spool_defers(tmp_path):
+    w = world(tmp_path)
+    status, line = H.handle(T.legacy("a@b.example", "hi", "hello"), w["ours"], str(tmp_path / "nodir" / "r.jsonl"))
+    assert status == 75 and line.startswith("4.3.0")
+
+
+def test_main_with_bad_settings_defers(tmp_path):
+    cfg = tmp_path / "handoff.json"
+    cfg.write_text(json.dumps({"url": "http://127.0.0.1:9"}))
+    r = subprocess.run([sys.executable, str(REPO / "examples" / "email-handoff.py"), str(cfg)], input=b"x",
+                       capture_output=True)
+    assert r.returncode == 75 and r.stdout.startswith(b"4.3.5"), r
+
+
+def test_main_end_to_end_settings(tmp_path):
+    """Settings file + token file + policy file -> adapter built for real (no network needed to build)."""
+    w = world(tmp_path)
+    tok = tmp_path / "pep.token"
+    tok.write_text("t\n")
+    os.chmod(tok, 0o600)
+    cfg = {"url": "http://127.0.0.1:9", "token_file": str(tok), "node_id": w["oplane"].node_id,
+           "policy": str(tmp_path / "ours" / "policy.yaml"), "mailboxes": [T.MAILBOX],
+           "spool": str(tmp_path / "s.jsonl"), "outage_journal": str(tmp_path / "out.jsonl"), "timeout_s": 0.2}
+    (tmp_path / "h.json").write_text(json.dumps(cfg))
+    adapter = H.build_adapter(H._settings(str(tmp_path / "h.json")))
+    assert adapter.mailboxes == frozenset({T.MAILBOX})
+    os.chmod(tok, 0o644)
+    try:
+        H.build_adapter(H._settings(str(tmp_path / "h.json")))
+        raise AssertionError("a world-readable token must be refused")
+    except ValueError as exc:
+        assert "chmod 600" in str(exc)
+    # main() with an EMPTY environment (as Postfix runs it): settings come from the file only
+    os.chmod(tok, 0o600)
+    r = subprocess.run([sys.executable, str(REPO / "examples" / "email-handoff.py"), str(tmp_path / "h.json")],
+                       input=T.legacy("a@b.example", "hi", "hello"), capture_output=True, env={})
+    assert r.returncode == 0 and r.stdout == b"handled as triage\n", r
+    assert lines(tmp_path / "s.jsonl")[0]["kind"] == "triage"
+
+
+# ---------- review round 1 (Claude Opus) ----------
+
+def test_spool_intent_line_carries_a_decision_the_agent_can_verify(tmp_path):
+    from datetime import datetime, timedelta
+    from aab.peers import PortableDecisionError, verify_portable_decision
+    w = world(tmp_path)
+    spool = tmp_path / "r.jsonl"
+    assert H.handle(T.delivered(w["send"]()), w["ours"], str(spool))[0] == 0
+    rec = lines(spool)[0]
+    d = rec["decision"]
+    assert d["decision_id"] == rec["decision_id"] and d["decision"] == "allow"
+    assert d["subject"] == rec["sender_did"]  # the guide's allowed() compares these
+    later = datetime.fromisoformat(d["issued_at"]) + timedelta(hours=1)
+    assert verify_portable_decision(d, {}, later, self_node=w["oplane"].node_id, max_age_s=86400)["decision"] == "allow"
+    forged = dict(d, decision="allow", reason="forged", decision_id="x")
+    try:
+        verify_portable_decision(forged, {}, later, self_node=w["oplane"].node_id, max_age_s=86400)
+        raise AssertionError("a line edited in the spool must not verify")
+    except PortableDecisionError:
+        pass
+
+
+class Boom:
+    def receive(self, raw):
+        raise LookupError("unknown encoding: x-bogus /opt/secret/path.py line 365")
+
+
+def test_an_adapter_crash_defers_without_detail_and_logs_it(tmp_path):
+    spool, err = tmp_path / "r.jsonl", tmp_path / "errors.jsonl"
+    status, line = H.handle(b"x", Boom(), str(spool), str(err))
+    assert status == 75 and line == "4.3.0 email adapter error; the message stays queued"
+    assert not spool.exists()
+    logged = lines(err)[0]
+    assert logged["stage"] == "receive" and logged["error"] == "LookupError"
+
+
+def test_an_unwritable_outage_journal_defers_instead_of_crashing(tmp_path):
+    w = world(tmp_path)
+    journal = tmp_path / "out.jsonl"
+    journal.write_text("")
+    os.chmod(journal, 0o400)
+    down = T.PepClient("http://pdp", "t", w["oplane"].node_id,
+                       transport=httpx.MockTransport(lambda r: (_ for _ in ()).throw(httpx.ConnectError("down"))),
+                       journal=T.OutageJournal(journal))
+    adapter = T.EmailAdapter(down, w["oplane"].policy.email, (T.MAILBOX,), clock=lambda: w["clock"]["t"].timestamp())
+    status, line = H.handle(T.delivered(w["send"]()), adapter, str(tmp_path / "r.jsonl"))
+    assert status == 75 and line.startswith("4.3.0")
+
+
+def _cfg(tmp_path, **over):
+    tok = tmp_path / "pep.token"
+    tok.write_text("t\n")
+    os.chmod(tok, 0o600)
+    cfg = {"url": "https://broker.example.internal:8440", "token_file": str(tok), "node_id": "did:key:z6Mk",
+           "policy": "p.yaml", "mailboxes": ["ap@example.org"], "spool": "s.jsonl"}
+    cfg.update(over)
+    (tmp_path / "h.json").write_text(json.dumps(cfg))
+    return str(tmp_path / "h.json")
+
+
+def test_settings_refuse_plain_http_off_host_and_bad_types(tmp_path):
+    H._settings(_cfg(tmp_path))
+    H._settings(_cfg(tmp_path, url="http://127.0.0.1:8440"))
+    H._settings(_cfg(tmp_path, url="http://[::1]:8440"))
+    for bad in ({"url": "http://broker.internal:8440"}, {"spool": 5}, {"mailboxes": [1]}, {"timeout_s": "2"},
+                {"timeout_s": True}, {"error_log": ""}):
+        try:
+            H._settings(_cfg(tmp_path, **bad))
+            raise AssertionError(f"accepted {bad}")
+        except ValueError:
+            pass
+
+
+def test_main_never_writes_stderr_or_exception_text(tmp_path):
+    cfg = _cfg(tmp_path, url="http://broker.internal:8440", error_log=str(tmp_path / "e.jsonl"))
+    r = subprocess.run([sys.executable, str(REPO / "examples" / "email-handoff.py"), cfg], input=b"x",
+                       capture_output=True, env={})
+    assert r.returncode == 75 and r.stdout == b"4.3.5 email adapter settings: ValueError\n" and r.stderr == b"", r
+    assert lines(tmp_path / "e.jsonl")[0]["stage"] == "settings"
+
+
+# ---------- review round 2 (Claude Opus) ----------
+
+def _whoami(status=200, body=None):
+    def respond(request):
+        assert request.url.path == "/v1/whoami" and request.headers["authorization"] == "Bearer t"
+        return httpx.Response(status, json=body if body is not None else {})
+    return httpx.MockTransport(respond)
+
+
+def test_check_broker_confirms_the_pinned_node_and_the_pep_role(tmp_path, monkeypatch):
+    cfg = H._settings(_cfg(tmp_path))
+    ok = {"name": "email-adapter", "roles": ["pep"], "node_id": "did:key:z6Mk"}
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=ok))
+    assert H.check_broker(cfg) == (0, "broker reachable as email-adapter; node id matches")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=dict(ok, node_id="did:key:z6Other")))
+    assert H.check_broker(cfg)[1].startswith("4.3.5 the broker's node id")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=dict(ok, roles=["auditor"])))
+    assert H.check_broker(cfg)[1].startswith("4.3.5 the token does not have the pep role")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(status=401))
+    assert H.check_broker(cfg) == (75, "4.4.1 broker refused the token (HTTP 401)")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(status=502))
+    assert H.check_broker(cfg) == (75, "4.4.1 broker answered HTTP 502")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=["not", "an", "object"]))
+    assert H.check_broker(cfg) == (75, "4.4.1 the broker's answer is not the expected JSON object")
+
+
+def test_check_broker_reports_local_problems_as_settings_like_a_delivery(tmp_path):
+    cfg = H._settings(_cfg(tmp_path, ca_file=str(tmp_path / "missing-ca.pem")))
+    assert H.check_broker(cfg) == (75, "4.3.5 email adapter settings: FileNotFoundError")
+
+
+def _allowed(line, node_id):
+    """The guide's allowed(), as printed in docs/EMAIL-ADAPTER.md."""
+    import base64
+    from datetime import datetime, timedelta
+    from aab.canonical import digest
+    from aab.models import DecideRequest, request_digest_body
+    from aab.peers import PortableDecisionError, verify_portable_decision
+    if line.get("kind") != "intent" or line.get("outcome") != "allow":
+        return None
+    try:
+        later = datetime.fromisoformat(line["decision"]["issued_at"]) + timedelta(minutes=5)
+        d = verify_portable_decision(line["decision"], {}, later, self_node=node_id, max_age_s=3600)
+        if d["decision"] != "allow" or d["decision_id"] != line["decision_id"]:
+            return None
+        req = DecideRequest.model_validate(line["request"])
+        if digest(request_digest_body(req)) != d["request_digest"]:
+            return None
+        seg = req.principal.identity.proof.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+        return d, claims["intent"]
+    except (PortableDecisionError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def test_every_param_is_checked_against_the_signature(tmp_path):
+    import copy
+    w = world(tmp_path)
+    H.record_requests(w["ours"])
+    spool = tmp_path / "r.jsonl"
+    assert H.handle(T.delivered(w["send"]()), w["ours"], str(spool))[0] == 0
+    line = lines(spool)[0]
+    node = w["oplane"].node_id
+    d, intent = _allowed(line, node)
+    assert intent["params"] == line["params"] and d["resource"]["id"] == "invoice/INV-7"
+    edited = copy.deepcopy(line)
+    edited["request"]["context"]["amount"] = "999999.00"
+    assert _allowed(edited, node) is None
+    forged = copy.deepcopy(line)
+    claims_seg = forged["request"]["principal"]["identity"]["proof"].split(".")
+    claims_seg[1] = claims_seg[1][:-4] + "AAAA"
+    forged["request"]["principal"]["identity"]["proof"] = ".".join(claims_seg)
+    assert _allowed(forged, node) is None
+    assert _allowed(dict(line, request=None), node) is None
+
+
+def test_ca_file_is_the_only_trust_for_the_broker_connection(tmp_path, monkeypatch):
+    seen, real = {}, ssl.create_default_context
+
+    def fake_context(cafile=None):
+        seen["cafile"] = cafile
+        return real()
+
+    monkeypatch.setattr(H.ssl, "create_default_context", fake_context)
+    H._transport({"ca_file": "/etc/aab-email/broker-ca.pem"})
+    assert seen == {"cafile": "/etc/aab-email/broker-ca.pem"}
