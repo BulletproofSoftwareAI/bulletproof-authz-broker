@@ -13,56 +13,84 @@ because an MTA usually starts delivery commands with an empty environment
 (Postfix passes only `export_environment`):
 
     {
-      "url": "http://127.0.0.1:8440",          the broker (PDP)
-      "token_file": "/etc/aab-email/pep.token", a PEP token, readable by this user only
-      "node_id": "did:key:z6Mk...",             the broker's node id, pinned
-      "policy": "/etc/aab-email/policy.yaml",   a policy with the `email` section the broker runs
-      "mailboxes": ["ap@example.org"],          the addresses this adapter receives for
+      "url": "https://broker.example.internal:8440", the broker (PDP); plain http only to loopback
+      "token_file": "/etc/aab-email/pep.token",    a PEP token, readable by this user only
+      "node_id": "did:key:z6Mk...",                the broker's node id, pinned
+      "policy": "/etc/aab-email/policy.yaml",      a policy with the `email` section the broker runs
+      "mailboxes": ["ap@example.org"],             the addresses this adapter receives for
       "spool": "/var/spool/aab-email/results.jsonl",
       "outage_journal": "/var/spool/aab-email/outages.jsonl",
-      "timeout_s": 2.0
+      "error_log": "/var/spool/aab-email/errors.jsonl",
+      "timeout_s": 10.0
     }
 
 Each message becomes one JSON line in `spool`: a signed intent with the
 broker's decision (allow, escalate or deny), or a triage item for a person.
-The receiving agent acts only on `"kind": "intent"` lines whose `outcome` is
-`allow`; escalations wait for the human decision the broker opened. Triage items
-are never actionable.
+An intent line carries the broker's signed decision in `decision`; the agent
+verifies it against the pinned node id before acting, and acts once per
+`decision_id`. The receiving agent acts only on `"kind": "intent"` lines whose
+`outcome` is `allow`. It never acts on `escalate`: approving the escalation does
+not make an email intent actionable. Triage items are never actionable.
 
-Exit status follows sysexits(3), which is what pipe(8) expects:
+Exit status follows sysexits(3), which is what pipe(8) expects. pipe(8) bounces
+the message on any status it does not know, so this script returns only these:
 
     0   the message was handled and its result recorded
-    75  EX_TEMPFAIL: try again later. The broker could not be reached for a
-        signed intent (the adapter fails closed, so delivering now would lose
-        an intent that might be allowed), or the spool could not be written,
-        or this script's settings are broken. The MTA keeps the message queued.
-        Keep the MTA's retry time inside the policy's email.replay_window_s,
-        after which the intent expires and is refused anyway.
+    75  EX_TEMPFAIL: try again later. The broker gave no decision for a signed
+        intent (4.4.1: unreachable, timed out, or refused this script's token),
+        the spool could not be written or the adapter failed (4.3.0), or this
+        script's settings are broken (4.3.5). The MTA keeps the message queued
+        and retries until its queue lifetime runs out.
 
-Standard output starts with an RFC 3463 status code on failure, which Postfix
-reports in place of the exit status.
+pipe(8) reports what the command writes to standard output and standard error,
+in a bounce notice too. This script writes one short line to standard output
+and nothing else: no exception text, no traceback. Details go to `error_log`.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import ipaddress
 import json
 import os
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 EX_OK, EX_TEMPFAIL = 0, 75
 MAX_MESSAGE_BYTES = 50_000_000  # the policy's email.max_bytes ceiling; the adapter applies the real limit
 
 
+def _is_loopback(host: str | None) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host or "").is_loopback
+    except ValueError:
+        return False
+
+
 def _settings(path: str) -> dict:
     cfg = json.loads(Path(path).read_text(encoding="utf-8"))
-    for key in ("url", "token_file", "node_id", "policy", "mailboxes", "spool"):
-        if key not in cfg:
-            raise ValueError(f"{path}: missing {key!r}")
-    if not isinstance(cfg["mailboxes"], list) or not cfg["mailboxes"]:
-        raise ValueError(f"{path}: mailboxes must be a non-empty list")
+    if not isinstance(cfg, dict):
+        raise ValueError("the settings file must hold a JSON object")
+    for key in ("url", "token_file", "node_id", "policy", "spool"):
+        if not isinstance(cfg.get(key), str) or not cfg[key]:
+            raise ValueError(f"{key!r} must be a non-empty string")
+    for key in ("outage_journal", "error_log"):
+        if cfg.get(key) is not None and not (isinstance(cfg[key], str) and cfg[key]):
+            raise ValueError(f"{key!r} must be a non-empty string when set")
+    mailboxes = cfg.get("mailboxes")
+    if not isinstance(mailboxes, list) or not mailboxes or not all(isinstance(m, str) and m for m in mailboxes):
+        raise ValueError("'mailboxes' must be a non-empty list of addresses")
+    timeout = cfg.get("timeout_s", 10.0)
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 120:
+        raise ValueError("'timeout_s' must be a number of seconds from 0 to 120")
+    url = urlsplit(cfg["url"])
+    if url.scheme != "https" and not (url.scheme == "http" and _is_loopback(url.hostname)):
+        # The PEP token travels in every request: never over plain HTTP across a network.
+        raise ValueError("'url' must be https://, or http:// to a loopback address on this host")
     return cfg
 
 
@@ -78,11 +106,13 @@ def build_adapter(cfg: dict):
     from aab.pep.email import EmailAdapter
     from aab.policy import load_policy
 
+    if cfg.get("outage_journal"):  # created owner-only before the library appends to it
+        os.close(os.open(cfg["outage_journal"], os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600))
     pep = PepClient(
         cfg["url"],
         _read_token(cfg["token_file"]),
         cfg["node_id"],
-        timeout_s=float(cfg.get("timeout_s", 2.0)),
+        timeout_s=float(cfg.get("timeout_s", 10.0)),
         journal=OutageJournal(cfg.get("outage_journal")),
     )
     return EmailAdapter(pep, load_policy(cfg["policy"]).email, tuple(cfg["mailboxes"]))
@@ -105,6 +135,8 @@ def result_record(result) -> dict:
             "sender": i.sender,
             "sender_did": i.sender_did,
             "message_id": i.message_id,
+            # The broker's signed decision, so the agent can check this line was not forged in the spool.
+            "decision": i.decision.raw,
         }
     return {"received_at": now, "kind": "triage", **dataclasses.asdict(result.triage)}
 
@@ -119,15 +151,40 @@ def append_line(path: str, record: dict) -> None:
         os.close(fd)
 
 
-def handle(raw: bytes, adapter, spool: str) -> tuple[int, str]:
+def log_error(path: str | None, stage: str, exc: BaseException) -> None:
+    """Record why a message was deferred, for the operator. Never raises."""
+    if not path:
+        return
+    try:
+        append_line(path, {"at": datetime.now(timezone.utc).isoformat(), "stage": stage,
+                           "error": type(exc).__name__, "detail": str(exc)[:500]})
+    except Exception:
+        pass
+
+
+def _error_log_of(path: str) -> str | None:
+    """error_log from a settings file that failed its checks, when it can still be read."""
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8")).get("error_log")
+    except Exception:
+        return None
+    return value if isinstance(value, str) and value else None
+
+
+def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tuple[int, str]:
     """Run one message through the adapter. Returns (exit status, line for the MTA)."""
-    result = adapter.receive(raw)
+    try:
+        result = adapter.receive(raw)
+    except Exception as exc:  # whatever the message held: defer, never bounce with a traceback
+        log_error(error_log, "receive", exc)
+        return EX_TEMPFAIL, "4.3.0 email adapter error; the message stays queued"
     if result.kind == "intent" and result.intent.decision.fail_closed:
-        return EX_TEMPFAIL, "4.4.1 authorization broker unavailable; try again later"
+        return EX_TEMPFAIL, "4.4.1 authorization broker gave no decision; try again later"
     try:
         append_line(spool, result_record(result))
-    except OSError as exc:
-        return EX_TEMPFAIL, f"4.3.0 cannot record the result: {exc.strerror}"
+    except Exception as exc:
+        log_error(error_log, "spool", exc)
+        return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"
     return EX_OK, f"handled as {result.kind}"
 
 
@@ -135,14 +192,21 @@ def main(argv: list[str]) -> int:
     if len(argv) != 2:
         print("4.3.5 usage: email-handoff.py SETTINGS.json < message")
         return EX_TEMPFAIL
+    cfg: dict = {}
     try:
         cfg = _settings(argv[1])
         adapter = build_adapter(cfg)
-    except Exception as exc:  # any settings problem: keep the mail queued, say why
-        print(f"4.3.5 email adapter settings: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # any settings problem: keep the mail queued
+        log_error(cfg.get("error_log") or _error_log_of(argv[1]), "settings", exc)
+        print(f"4.3.5 email adapter settings: {type(exc).__name__}")
         return EX_TEMPFAIL
-    raw = sys.stdin.buffer.read(MAX_MESSAGE_BYTES + 1)
-    status, line = handle(raw, adapter, cfg["spool"])
+    try:
+        raw = sys.stdin.buffer.read(MAX_MESSAGE_BYTES + 1)
+    except Exception as exc:
+        log_error(cfg.get("error_log"), "read", exc)
+        print("4.3.0 cannot read the message; it stays queued")
+        return EX_TEMPFAIL
+    status, line = handle(raw, adapter, cfg["spool"], cfg.get("error_log"))
     print(line)
     return status
 

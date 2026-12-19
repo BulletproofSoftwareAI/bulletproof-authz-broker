@@ -116,13 +116,18 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 ### Documentation
 
 - **Email adapter, standalone** ([docs/EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)): what it needs
-  beside an organization's MTA, installing the library on the mail host from a release tag with
-  hash-pinned dependencies, every `email` policy key with its default and range, a Postfix pipe(8)
-  transport, and a check to run. New example `examples/email-handoff.py` hands one message from the
-  MTA to `EmailAdapter.receive`, appends the result to a 0600 spool, and exits 75 (EX_TEMPFAIL) so the
-  MTA retries when the broker is unreachable for a signed intent, the spool cannot be written or its
-  settings are broken. Its settings come from a file, since an MTA runs delivery commands with an almost empty
-  environment. No code under `src/` changed.
+  beside an organization's MTA, installing the library on the mail host from a release tag checked
+  against its commit with hash-pinned dependencies, a reduced policy file holding only the `email`
+  section, every `email` policy key with its default and range, a check to run before wiring, a
+  Postfix pipe(8) transport with a `header_checks` rule that drops forged `Authentication-Results`,
+  how retries, timeouts and outages behave, how the agent verifies and de-duplicates spool lines,
+  and that escalated email intents cannot be completed. New example `examples/email-handoff.py`
+  hands one message from the MTA to `EmailAdapter.receive` and appends the result, with the broker's
+  signed decision, to a 0600 spool. It returns only 0 or 75 (EX_TEMPFAIL, so the MTA retries instead
+  of bouncing), writes one short line and nothing to standard error, logs why it deferred to an
+  `error_log`, and refuses plain HTTP to a broker that is not on the same host. Its settings come
+  from a file, since an MTA runs delivery commands with an almost empty environment. Tested by
+  `tests/test_email_handoff_example.py`. No code under `src/` changed.
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation
   decision point needs before federation is opened: the PRD §9 entry gate shown, a named sponsor, a
   second operator, the registry-or-decentralized discovery choice (PRD §11) and what is published.
