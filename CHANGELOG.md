@@ -113,6 +113,21 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 - `/v1/whoami` gains `idle_timeout_s`. The ledger gains one control record per console sign-in,
   sign-out and export; a tool that counts records should expect them.
 
+### Documentation
+
+- **Email adapter, standalone** ([docs/EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)): what it needs
+  beside an organization's MTA, installing the library on the mail host from a release tag with
+  hash-pinned dependencies, every `email` policy key with its default and range, a Postfix pipe(8)
+  transport, and a check to run. New example `examples/email-handoff.py` hands one message from the
+  MTA to `EmailAdapter.receive`, appends the result to a 0600 spool, and exits 75 (EX_TEMPFAIL) so the
+  MTA retries when the broker is unreachable for a signed intent, the spool cannot be written or its
+  settings are broken. Its settings come from a file, since an MTA runs delivery commands with an almost empty
+  environment. No code under `src/` changed.
+- [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation
+  decision point needs before federation is opened: the PRD §9 entry gate shown, a named sponsor, a
+  second operator, the registry-or-decentralized discovery choice (PRD §11) and what is published.
+  Still no build.
+
 ## 0.4.0 — 2026-12-14 — instance names tied to keys; responder role; one binding per class
 
 A minor version: two changes can refuse what 0.3.1 accepted (a second key using an instance

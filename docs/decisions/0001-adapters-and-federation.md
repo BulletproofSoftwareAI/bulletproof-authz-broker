@@ -49,6 +49,26 @@ federation "a decision point, not an automatic next step" (PRD §9).
    decision that also answers the PRD's open question (PRD §11): registry-mediated or
    fully decentralized discovery.
 
+## The federation decision point
+
+Federation stays closed until a new decision record opens it. That record
+must show the entry gate (PRD §9) and answer each question below. Until then
+nothing is built for it beyond what ships today (no registry, no discovery
+service, no default peers).
+
+| Must be true or answered | Where it comes from | How it is shown |
+| --- | --- | --- |
+| Internal value shown across Phases 0 to 2 | PRD §9 entry gate, §6 Phase 3 "Depends on" | the per-phase metrics in PRD §8 met on real traffic: A2A fully enforced (P0), zero indirect-injection escalations in the test set (P1), zero phishing or injection reaching a person as actionable (P2) |
+| A named sponsor decides to open it | PRD §6 Phase 3 "Depends on" | the new decision record, with that person's words |
+| A second, independent operator who will run a node | PRD §6 Phase 3 exit gate | named in the record; the exit gate needs two operators |
+| Registry-mediated or fully decentralized discovery | PRD §11 open question | the record picks one, with the abuse cases from PRD §10 ("Federation trust") answered for it |
+| Which classes are published, to whom | `federation.publish` | listed in the record; publishing serves signed cards publicly even with no peers |
+
+The exit gate the opened phase is measured by is unchanged: two independent
+operators run nodes and complete a governed cross-org interaction, each
+enforcing locally, with a jointly reconstructable evidence trail
+(`aab reconstruct` over both nodes' ledger exports).
+
 ## Consequences
 
 - The default deployment is the control plane (`install.sh`), with the A2A
