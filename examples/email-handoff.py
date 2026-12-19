@@ -209,19 +209,28 @@ def append_line(path: str, record: dict) -> None:
     line = (json.dumps(record, sort_keys=True, default=list) + "\n").encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
-        os.write(fd, line)
+        view = memoryview(line)
+        while view:  # a full disk can take part of a line; never report success on a short write
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write")
+            view = view[written:]
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
-def log_error(path: str | None, stage: str, exc: BaseException) -> None:
-    """Record why a message was deferred, for the operator. Never raises."""
+def log_error(path: str | None, stage: str, exc: BaseException, record: dict | None = None) -> None:
+    """Record why a message was deferred, for the operator. Never raises. With record, the spool line that
+    could not be written: for a decided intent it is the only copy of the broker's decision."""
     if not path:
         return
+    entry = {"at": datetime.now(timezone.utc).isoformat(), "stage": stage,
+             "error": type(exc).__name__, "detail": str(exc)[:500]}
+    if record is not None:
+        entry["record"] = record
     try:
-        append_line(path, {"at": datetime.now(timezone.utc).isoformat(), "stage": stage,
-                           "error": type(exc).__name__, "detail": str(exc)[:500]})
+        append_line(path, entry)
     except Exception:
         pass
 
@@ -240,15 +249,30 @@ def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tup
     adapter.last_request = None
     try:
         result = adapter.receive(raw)
-    except Exception as exc:  # whatever the message held: defer, never bounce with a traceback
+    except LookupError as exc:
+        # A character set Python does not know, which any sender can put in a message: retrying cannot
+        # help, and deferring would end in a bounce to a possibly forged sender. Record it, never actionable.
+        log_error(error_log, "receive", exc)
+        record = {"received_at": datetime.now(timezone.utc).isoformat(), "kind": "rejected", "actionable": False,
+                  "reason": "the message could not be read (unknown character set)"}
+        try:
+            append_line(spool, record)
+        except Exception as exc2:
+            log_error(error_log, "spool", exc2, record)
+            return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"
+        return EX_OK, "handled as rejected"
+    except Exception as exc:  # whatever else the message held: defer, never bounce with a traceback
         log_error(error_log, "receive", exc)
         return EX_TEMPFAIL, "4.3.0 email adapter error; the message stays queued"
     if result.kind == "intent" and result.intent.decision.fail_closed:
         return EX_TEMPFAIL, "4.4.1 authorization broker gave no decision; try again later"
+    record = result_record(result, getattr(adapter, "last_request", None))
     try:
-        append_line(spool, result_record(result, getattr(adapter, "last_request", None)))
+        append_line(spool, record)
     except Exception as exc:
-        log_error(error_log, "spool", exc)
+        # The broker has already spent the intent's id: a retry is denied as `message replayed`. Keep the
+        # line, with its signed decision, in error_log so the operator can append it to the spool.
+        log_error(error_log, "spool", exc, record)
         return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"
     return EX_OK, f"handled as {result.kind}"
 

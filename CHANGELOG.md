@@ -131,6 +131,15 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   TLS, the token's role and the pinned node id before the MTA is wired. Its settings come
   from a file, since an MTA runs delivery commands with an almost empty environment. Tested by
   `tests/test_email_handoff_example.py`. No code under `src/` changed.
+- **Email hand-off follow-ups:** if the spool cannot take the line for an intent the broker
+  already decided, the script keeps that line, signed decision included, in `error_log` under
+  `record` (the retry is denied as `message replayed`, and the guide says how to recover). A
+  message in an unknown character set is recorded once as a non-actionable `rejected` line
+  instead of being deferred and then bounced. Short writes to the spool are completed. The
+  guide copies `classification_levels` into the mail host's policy, uses a built-in `regexp:`
+  table added to existing `header_checks`, says when to leave that rule out (an upstream
+  gateway authenticates), runs step 4 under `env -i`, and its `allowed()` also requires
+  `surface: email`.
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation
   decision point needs before federation is opened: the PRD §9 entry gate shown, a named sponsor, a
   second operator, the registry-or-decentralized discovery choice (PRD §11) and what is published.

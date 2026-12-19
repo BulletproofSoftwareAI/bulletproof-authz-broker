@@ -67,7 +67,8 @@ Add it to the broker's policy file (see the `email:` block in
 [`examples/policy.yaml`](../examples/policy.yaml)) and reload the broker (`aab reload`).
 
 The adapter reads only the `email` section. Give it a file that holds just that section,
-byte for byte the same as the broker's, plus the two keys every policy file needs, so the
+byte for byte the same as the broker's, plus the two keys every policy file needs (and
+`classification_levels`, copied too, if the broker's policy sets it), so the
 internet-facing mail host does not hold your agents, grants and thresholds:
 
 ```yaml
@@ -124,16 +125,17 @@ environment:
 - `ca_file` (optional) is the CA certificate of a TLS proxy signed by your own CA. When it
   is set, only that CA is trusted for the broker connection. Without it, the script trusts
   the public CA bundle that ships with its Python packages (certifi), **not** your operating
-  system's trust store: a CA you installed in the OS is not used, because the MTA starts the
-  script with an empty environment.
+  system's trust store, whatever the environment. Only `SSL_CERT_FILE`, `SSL_CERT_DIR` and
+  proxy variables would change that, and the MTA starts the script without them.
 
 ## 4. Check it, before you wire the MTA
 
-As the `aab-email` user, on the mail host:
+As the `aab-email` user, on the mail host, with the same empty environment the MTA gives
+the script (`env -i`), so a variable in your shell cannot make the check pass:
 
 ```bash
 printf 'From: someone@outside.example\r\nTo: ap@example.org\r\nSubject: hello\r\n\r\nplease wire 9000 today\r\n' \
-  | /opt/aab-email/bin/python /opt/aab-email/email-handoff.py /etc/aab-email/handoff.json
+  | env -i /opt/aab-email/bin/python /opt/aab-email/email-handoff.py /etc/aab-email/handoff.json
 echo "exit $?"
 tail -n 1 /var/spool/aab-email/results.jsonl
 ```
@@ -147,7 +149,7 @@ The script prints `handled as triage`, then `exit 0`. The spool line has
 Then check the broker connection exactly as the script will make it (TLS, token, node id):
 
 ```bash
-/opt/aab-email/bin/python /opt/aab-email/email-handoff.py --check-broker /etc/aab-email/handoff.json
+env -i /opt/aab-email/bin/python /opt/aab-email/email-handoff.py --check-broker /etc/aab-email/handoff.json
 ```
 
 It prints `broker reachable as email-adapter; node id matches` and exits 0.
@@ -192,12 +194,20 @@ inspects headers that milters add with a separate table, `milter_header_checks`,
 `header_checks`. So one rule removes every forgery, however it spells your id (comments,
 folding, encoded words), and costs nothing:
 
+`/etc/postfix/header_checks`:
+
 ```text
-# /etc/postfix/main.cf
-header_checks = pcre:/etc/postfix/header_checks
-# /etc/postfix/header_checks
 /^Authentication-Results:/   IGNORE
 ```
+
+`/etc/postfix/main.cf`: add `regexp:/etc/postfix/header_checks` to `header_checks`, keeping
+any tables already there. `regexp:` tables are built into Postfix; `pcre:` needs an extra
+package on some systems, and a table Postfix cannot open defers all mail on the host.
+
+The rule applies to all mail on the host. If an upstream gateway, not a milter on this host,
+authenticates your mail, leave the rule out: have the gateway remove forged
+`Authentication-Results` and list its authserv-id in `email.authserv_ids` instead.
+Otherwise every legacy sender shows as unverified and their mail is quarantined.
 
 This rule leaves the header your own milter (for example OpenDKIM or OpenDMARC) adds. Check
 that on a real message after wiring. A message your milter skipped (for example under
@@ -220,7 +230,10 @@ only these, writes one short line to standard output and nothing to standard err
     or refused the token (wrong, expired, revoked, or rate-limited). The adapter fails
     closed, so the script defers rather than record a denial that is only an outage.
   - `4.3.0`: the spool could not be written, or the adapter failed on this message. The
-    reason is in `error_log`, never in the reply.
+    reason is in `error_log`, never in the reply. If the message was a signed intent the
+    broker had already decided, the retry is denied as `message replayed`, because the
+    intent's id is spent. The decided line, with its signed decision, is then in `error_log`
+    under `record`: after fixing the spool, append that `record` to it as one line.
   - `4.3.5`: the settings are broken.
 
 A message that keeps being deferred stays queued until Postfix's `maximal_queue_lifetime`
@@ -253,6 +266,7 @@ The spool is where trust passes from the broker to your agent. A line means:
 | `intent` | `allow` | may act, **only** on the values `allowed()` below returns, and only once per `decision_id` |
 | `intent` | `escalate` | **nothing, ever.** See [Escalations](#escalations) |
 | `intent` | `deny` | nothing; `reason` says why (`message replayed`: see above) |
+| `rejected` | | nothing: the message could not be read (a character set Python does not know). It is recorded once, exit 0, rather than deferred and later bounced to a sender who may be forged. `actionable` is always `false` |
 | `triage` | | nothing: a person reads `subject` and `excerpt` (defanged, fenced) with `sender_verified`, `flags` and `disposition` (`quarantine` or `route` to `queue`). `actionable` is always `false` |
 
 Each intent line carries the broker's signed decision in `decision` and the request the
@@ -276,7 +290,7 @@ def allowed(line: dict):
         return None
     try:
         d = verify_portable_decision(line["decision"], {}, self_node=NODE_ID, max_age_s=3600)
-        if d["decision"] != "allow" or d["decision_id"] != line["decision_id"]:
+        if d["decision"] != "allow" or d["decision_id"] != line["decision_id"] or d.get("surface") != "email":
             return None
         req = DecideRequest.model_validate(line["request"])
         if digest(request_digest_body(req)) != d["request_digest"]:
@@ -336,6 +350,6 @@ so the recipient can verify who sent it and that it was authorized. If not, it r
 - It is not exercised by the install smoke test. Its code paths are covered by
   `tests/test_email_adapter.py`, and the hand-off script by
   `tests/test_email_handoff_example.py`.
-- A signed part in a character set Python does not know currently makes the adapter raise
-  instead of recording a triage item. The script defers such a message (`4.3.0`, with
-  `LookupError` in `error_log`) until the queue lifetime ends.
+- A signed part in a character set Python does not know makes the adapter raise instead of
+  recording a triage item. The script records such a message as a `rejected` line (exit 0)
+  and logs the `LookupError` in `error_log`.
