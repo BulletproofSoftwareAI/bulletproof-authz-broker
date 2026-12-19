@@ -196,13 +196,61 @@ def test_check_broker_confirms_the_pinned_node_and_the_pep_role(tmp_path, monkey
     monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=dict(ok, roles=["auditor"])))
     assert H.check_broker(cfg)[1].startswith("4.3.5 the token does not have the pep role")
     monkeypatch.setattr(H, "_transport", lambda c: _whoami(status=401))
-    assert H.check_broker(cfg) == (75, "4.4.1 broker answered HTTP 401; check the token")
+    assert H.check_broker(cfg) == (75, "4.4.1 broker refused the token (HTTP 401)")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(status=502))
+    assert H.check_broker(cfg) == (75, "4.4.1 broker answered HTTP 502")
+    monkeypatch.setattr(H, "_transport", lambda c: _whoami(body=["not", "an", "object"]))
+    assert H.check_broker(cfg) == (75, "4.4.1 the broker's answer is not the expected JSON object")
 
 
-def test_check_broker_reports_a_tls_failure_without_detail(tmp_path):
+def test_check_broker_reports_local_problems_as_settings_like_a_delivery(tmp_path):
     cfg = H._settings(_cfg(tmp_path, ca_file=str(tmp_path / "missing-ca.pem")))
-    status, line = H.check_broker(cfg)
-    assert status == 75 and line == "4.4.1 broker not reached: FileNotFoundError"
+    assert H.check_broker(cfg) == (75, "4.3.5 email adapter settings: FileNotFoundError")
+
+
+def _allowed(line, node_id):
+    """The guide's allowed(), as printed in docs/EMAIL-ADAPTER.md."""
+    import base64
+    from datetime import datetime, timedelta
+    from aab.canonical import digest
+    from aab.models import DecideRequest, request_digest_body
+    from aab.peers import PortableDecisionError, verify_portable_decision
+    if line.get("kind") != "intent" or line.get("outcome") != "allow":
+        return None
+    try:
+        later = datetime.fromisoformat(line["decision"]["issued_at"]) + timedelta(minutes=5)
+        d = verify_portable_decision(line["decision"], {}, later, self_node=node_id, max_age_s=3600)
+        if d["decision"] != "allow" or d["decision_id"] != line["decision_id"]:
+            return None
+        req = DecideRequest.model_validate(line["request"])
+        if digest(request_digest_body(req)) != d["request_digest"]:
+            return None
+        seg = req.principal.identity.proof.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+        return d, claims["intent"]
+    except (PortableDecisionError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+
+
+def test_every_param_is_checked_against_the_signature(tmp_path):
+    import copy
+    w = world(tmp_path)
+    H.record_requests(w["ours"])
+    spool = tmp_path / "r.jsonl"
+    assert H.handle(T.delivered(w["send"]()), w["ours"], str(spool))[0] == 0
+    line = lines(spool)[0]
+    node = w["oplane"].node_id
+    d, intent = _allowed(line, node)
+    assert intent["params"] == line["params"] and d["resource"]["id"] == "invoice/INV-7"
+    edited = copy.deepcopy(line)
+    edited["request"]["context"]["amount"] = "999999.00"
+    assert _allowed(edited, node) is None
+    forged = copy.deepcopy(line)
+    claims_seg = forged["request"]["principal"]["identity"]["proof"].split(".")
+    claims_seg[1] = claims_seg[1][:-4] + "AAAA"
+    forged["request"]["principal"]["identity"]["proof"] = ".".join(claims_seg)
+    assert _allowed(forged, node) is None
+    assert _allowed(dict(line, request=None), node) is None
 
 
 def test_ca_file_is_the_only_trust_for_the_broker_connection(tmp_path, monkeypatch):

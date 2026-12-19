@@ -119,19 +119,30 @@ def check_broker(cfg: dict) -> tuple[int, str]:
     """Reach the broker with this script's token and TLS settings, and check it is the pinned node."""
     import httpx
 
+    try:  # the same local problems a delivery reports as settings (4.3.5)
+        token, transport = _read_token(cfg["token_file"]), _transport(cfg)
+    except Exception as exc:
+        return EX_TEMPFAIL, f"4.3.5 email adapter settings: {type(exc).__name__}"
     try:
-        with httpx.Client(base_url=cfg["url"].rstrip("/"), transport=_transport(cfg),
-                          headers={"Authorization": f"Bearer {_read_token(cfg['token_file'])}"},
+        with httpx.Client(base_url=cfg["url"].rstrip("/"), transport=transport,
+                          headers={"Authorization": f"Bearer {token}"},
                           timeout=float(cfg.get("timeout_s", 10.0))) as client:
             resp = client.get("/v1/whoami")
     except Exception as exc:
         return EX_TEMPFAIL, f"4.4.1 broker not reached: {type(exc).__name__}"
+    if resp.status_code in (401, 403):
+        return EX_TEMPFAIL, f"4.4.1 broker refused the token (HTTP {resp.status_code})"
     if resp.status_code != 200:
-        return EX_TEMPFAIL, f"4.4.1 broker answered HTTP {resp.status_code}; check the token"
-    body = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+        return EX_TEMPFAIL, f"4.4.1 broker answered HTTP {resp.status_code}"
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return EX_TEMPFAIL, "4.4.1 the broker's answer is not the expected JSON object"
     if body.get("node_id") != cfg["node_id"]:
         return EX_TEMPFAIL, "4.3.5 the broker's node id is not the node_id in the settings"
-    if "pep" not in body.get("roles", []):
+    if not isinstance(body.get("roles"), list) or "pep" not in body["roles"]:
         return EX_TEMPFAIL, "4.3.5 the token does not have the pep role"
     return EX_OK, f"broker reachable as {body.get('name')}; node id matches"
 
@@ -151,10 +162,25 @@ def build_adapter(cfg: dict):
         journal=OutageJournal(cfg.get("outage_journal")),
         transport=_transport(cfg),
     )
-    return EmailAdapter(pep, load_policy(cfg["policy"]).email, tuple(cfg["mailboxes"]))
+    adapter = EmailAdapter(pep, load_policy(cfg["policy"]).email, tuple(cfg["mailboxes"]))
+    record_requests(adapter)
+    return adapter
 
 
-def result_record(result) -> dict:
+def record_requests(adapter) -> None:
+    """Keep the request the adapter sends the broker, so the spool line can carry it. The broker's signed
+    decision holds its digest (request_digest), and the request holds the sender's signed intent, so the
+    agent can check every param against the signature instead of trusting the spool."""
+    real = adapter.pep.decide
+
+    def decide(req, *args, **kwargs):
+        adapter.last_request = json.loads(json.dumps(req, default=str))
+        return real(req, *args, **kwargs)
+
+    adapter.pep.decide = decide
+
+
+def result_record(result, request: dict | None = None) -> dict:
     """The JSON line for one InboundResult."""
     now = datetime.now(timezone.utc).isoformat()
     if result.kind == "intent":
@@ -171,8 +197,10 @@ def result_record(result) -> dict:
             "sender": i.sender,
             "sender_did": i.sender_did,
             "message_id": i.message_id,
-            # The broker's signed decision, so the agent can check this line was not forged in the spool.
+            # The broker's signed decision, and the request it decided (with the sender's signed intent), so the
+            # agent can check the line against the signature rather than trust the spool.
             "decision": i.decision.raw,
+            "request": request,
         }
     return {"received_at": now, "kind": "triage", **dataclasses.asdict(result.triage)}
 
@@ -209,6 +237,7 @@ def _error_log_of(path: str) -> str | None:
 
 def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tuple[int, str]:
     """Run one message through the adapter. Returns (exit status, line for the MTA)."""
+    adapter.last_request = None
     try:
         result = adapter.receive(raw)
     except Exception as exc:  # whatever the message held: defer, never bounce with a traceback
@@ -217,7 +246,7 @@ def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tup
     if result.kind == "intent" and result.intent.decision.fail_closed:
         return EX_TEMPFAIL, "4.4.1 authorization broker gave no decision; try again later"
     try:
-        append_line(spool, result_record(result))
+        append_line(spool, result_record(result, getattr(adapter, "last_request", None)))
     except Exception as exc:
         log_error(error_log, "spool", exc)
         return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"

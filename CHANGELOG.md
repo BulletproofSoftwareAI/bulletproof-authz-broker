@@ -125,7 +125,10 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   hands one message from the MTA to `EmailAdapter.receive` and appends the result, with the broker's
   signed decision, to a 0600 spool. It returns only 0 or 75 (EX_TEMPFAIL, so the MTA retries instead
   of bouncing), writes one short line and nothing to standard error, logs why it deferred to an
-  `error_log`, and refuses plain HTTP to a broker that is not on the same host. Its settings come
+  `error_log`, and refuses plain HTTP to a broker that is not on the same host. Each intent line
+  also carries the request the broker decided, so the agent checks every param against the
+  decision's `request_digest`. `ca_file` trusts a private-CA TLS proxy, and `--check-broker` checks
+  TLS, the token's role and the pinned node id before the MTA is wired. Its settings come
   from a file, since an MTA runs delivery commands with an almost empty environment. Tested by
   `tests/test_email_handoff_example.py`. No code under `src/` changed.
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation

@@ -122,7 +122,10 @@ environment:
   gives, including any hold check it makes. See [Retries](#retries-timeouts-and-outages).
 - `error_log` is where the script writes why it deferred a message. Nothing else records it.
 - `ca_file` (optional) is the CA certificate of a TLS proxy signed by your own CA. When it
-  is set, only that CA is trusted for the broker connection; without it, the system's CAs.
+  is set, only that CA is trusted for the broker connection. Without it, the script trusts
+  the public CA bundle that ships with its Python packages (certifi), **not** your operating
+  system's trust store: a CA you installed in the OS is not used, because the MTA starts the
+  script with an empty environment.
 
 ## 4. Check it, before you wire the MTA
 
@@ -151,8 +154,9 @@ It prints `broker reachable as email-adapter; node id matches` and exits 0.
 
 Any other output from either command means the MTA would defer messages: fix it before
 step 5. A line starting `4.3.5` is a settings problem; `/var/spool/aab-email/errors.jsonl`
-says which. `4.4.1 broker not reached: SSLError`, or another TLS error, usually means the
-proxy's CA is not trusted: set `ca_file`.
+says which. `4.4.1 broker not reached: ConnectError` while the broker is up usually means the
+proxy's CA is not trusted: set `ca_file`. `4.4.1 broker refused the token` means the token is
+wrong, expired or revoked.
 
 ## 5. Wire your MTA
 
@@ -186,14 +190,15 @@ Remove forged `Authentication-Results` that claim your authserv-id before they r
 adapter. With Postfix, a `header_checks` rule (replace `mx.example.org` with your id). It
 drops every incoming `Authentication-Results` that mentions your id anywhere, including one
 that hides it after a comment (`Authentication-Results: (x) mx.example.org; …`) or a folded
-line (`[\s\S]` also matches the line breaks of a folded header); dropping a
+line (`[\s\S]` also matches the line breaks of a folded header), and every one holding an
+RFC 2047 encoded word (`=?`), which the adapter would decode into your id; dropping a
 foreign server's header that mentions it costs nothing, since the adapter trusts only yours:
 
 ```text
 # /etc/postfix/main.cf
 header_checks = pcre:/etc/postfix/header_checks
 # /etc/postfix/header_checks
-/^Authentication-Results:[\s\S]*mx\.example\.org/   IGNORE
+/^Authentication-Results:[\s\S]*(mx\.example\.org|=\?)/   IGNORE
 ```
 
 Postfix inspects headers that milters add with a separate table, `milter_header_checks`, so
@@ -248,46 +253,58 @@ The spool is where trust passes from the broker to your agent. A line means:
 
 | `kind` | `outcome` | What the receiving agent does |
 | --- | --- | --- |
-| `intent` | `allow` | may act on `intent_type` with `params`, **after** verifying `decision` (below), and only once per `decision_id` |
+| `intent` | `allow` | may act, **only** on the values `allowed()` below returns, and only once per `decision_id` |
 | `intent` | `escalate` | **nothing, ever.** See [Escalations](#escalations) |
 | `intent` | `deny` | nothing; `reason` says why (`message replayed`: see above) |
 | `triage` | | nothing: a person reads `subject` and `excerpt` (defanged, fenced) with `sender_verified`, `flags` and `disposition` (`quarantine` or `route` to `queue`). `actionable` is always `false` |
 
-Each intent line carries the broker's signed decision in `decision`. The signature covers
-the decision, the action (`capability`, `verb`), the resource id, the sender's did
-(`subject`) and the decision id, so the agent acts on those values **from `decision`**, never
-from the line's own copies. It does **not** cover `params` such as an amount: those are only
-as trustworthy as the spool file itself (see below). A decision expires soon after it is issued (its `expires_at`), so the agent checks the
-signature with the longest delay it accepts between receipt and action:
+Each intent line carries the broker's signed decision in `decision` and the request the
+broker decided in `request`. The decision's signature covers the decision, the action, the
+resource id, the sender's did (`subject`), the decision id and `request_digest`, a digest of
+the whole request. The request holds the sender's own signed intent (`proof`), and that holds
+every param. So the agent checks the digest and takes the params from the signed intent,
+never from the line's `intent_type` or `params`, which are there for people to read:
 
 ```python
+import base64, json
+from aab.canonical import digest
+from aab.models import DecideRequest, request_digest_body
 from aab.peers import PortableDecisionError, verify_portable_decision
 
 NODE_ID = "did:key:z6Mk..."  # the broker's node id, pinned in the agent's own configuration
 
-def allowed(line: dict) -> bool:
+def allowed(line: dict):
+    """(signed decision, signed intent) for a line the agent may act on, else None."""
     if line.get("kind") != "intent" or line.get("outcome") != "allow":
-        return False
+        return None
     try:
         d = verify_portable_decision(line["decision"], {}, self_node=NODE_ID, max_age_s=3600)
-    except (PortableDecisionError, KeyError, TypeError):
-        return False
-    return (d["decision"] == "allow" and d["decision_id"] == line["decision_id"]
-            and d["subject"] == line["sender_did"])
+        if d["decision"] != "allow" or d["decision_id"] != line["decision_id"]:
+            return None
+        req = DecideRequest.model_validate(line["request"])
+        if digest(request_digest_body(req)) != d["request_digest"]:
+            return None
+        seg = req.principal.identity.proof.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(seg + "=" * (-len(seg) % 4)))
+        return d, claims["intent"]
+    except (PortableDecisionError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
 
-# Then act on line["decision"]["action"] and line["decision"]["resource"]["id"], not on intent_type.
+# Act on d["action"], d["resource"]["id"] and intent["params"].
 ```
+
+The broker verified the intent's signature before it decided, and the digest ties that exact
+intent to the signed decision, so an edited amount, type or sender fails the check wherever
+the line was carried.
 
 Keep the `decision_id`s you have acted on and skip any you have seen: a reader that starts
 again from the top of the file would otherwise act twice.
 
-The spool is `0600` and owned by `aab-email`, and that file permission is what protects
-`params`. Run the agent's reader on the mail host as the `aab-email` user. If the agent runs
-elsewhere, carry the lines over a channel that authenticates the mail host and protects
-integrity (for example mutually authenticated TLS), and treat anyone who can write the spool
-or that channel as able to change `params`. The decision's signature still lets the agent
-reject an invented intent line or one whose action, resource or sender was changed. Triage
-lines are unsigned and never actionable.
+The spool is `0600` and owned by `aab-email`. Run the agent's reader as that user on the mail
+host, or forward new lines to wherever the agent runs: `allowed()` rejects an invented or
+edited intent line however it was carried. Someone who can write the spool can still delete
+lines or replay one, so the agent keeps its own record of `decision_id`s. Triage lines are
+unsigned and never actionable.
 
 ## Escalations
 
