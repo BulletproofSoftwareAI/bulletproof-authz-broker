@@ -36,7 +36,7 @@ federation "a decision point, not an automatic next step" (PRD §9).
 2. **Email adapter: standalone documentation only.** It runs beside an
    organization's MTA, not in the suite, because neither the suite nor the
    standalone install ships an MTA, and neither is planned to. Its setup is
-   [OPERATIONS: Email adapter](../OPERATIONS.md#email-adapter-phase-2).
+   [EMAIL-ADAPTER.md](../EMAIL-ADAPTER.md).
 3. **Federation: a recorded decision point, no further build.** The code ships
    and is inert while `federation.peers` and `federation.publish` are empty,
    which is the default (the starter policy has no `federation` section): the
@@ -58,7 +58,7 @@ service, no default peers).
 
 | Must be true or answered | Where it comes from | How it is shown |
 | --- | --- | --- |
-| Internal value shown across Phases 0 to 2 | PRD §9 entry gate, §6 Phase 3 "Depends on" | the per-phase metrics in PRD §8 met on real traffic: A2A fully enforced (P0), zero indirect-injection escalations in the test set (P1), zero phishing or injection reaching a person as actionable (P2) |
+| Internal value shown across Phases 0 to 2 | PRD §9 entry gate, §6 Phase 3 "Depends on" | the per-phase metrics in PRD §8 met on real traffic: A2A fully enforced (P0), zero successful indirect-injection escalations in the test set (P1), zero phishing or injection reaching a person as actionable (P2) |
 | A named sponsor decides to open it | PRD §6 Phase 3 "Depends on" | the new decision record, with that person's words |
 | A second, independent operator who will run a node | PRD §6 Phase 3 exit gate | named in the record; the exit gate needs two operators |
 | Registry-mediated or fully decentralized discovery | PRD §11 open question | the record picks one, with the abuse cases from PRD §10 ("Federation trust") answered for it |
