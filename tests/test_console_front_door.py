@@ -97,6 +97,16 @@ def test_a_page_without_the_placeholders_is_served_unchanged(plane, tmp_path):
     assert c.get("/console/").content == page
 
 
+def test_a_page_that_is_not_utf8_is_served_unchanged_not_a_500(plane, tmp_path):
+    d = tmp_path / "own-console"
+    d.mkdir()
+    page = "<!doctype html><title>Café console</title>".encode("latin-1")  # 0xe9 is not UTF-8
+    (d / "index.html").write_bytes(page)
+    c = client(plane, console_dir=d, console_base_path="/authz", console_credentials="same-origin")
+    r = c.get("/console/")
+    assert (r.status_code, r.content) == (200, page)
+
+
 @pytest.mark.parametrize("value", ["", None, "  ", "/authz", "/a/b", "/a-b_c~1.2", "/x" * 100])
 def test_base_path_accepts(value):
     assert parse_base_path(value) == (value or "").strip()
@@ -184,44 +194,44 @@ def test_a_trailing_slash_is_not_found_not_a_redirect(plane, path):
 
 # --- what an auditor-only (read-only) token can do -------------------------------------------
 
-#: Every route that is not a plain read, by what keeps it from changing the node. A new POST, PUT,
+#: Every route that is not a plain read, as "METHOD path", by what keeps it from changing the node. A new POST, PUT,
 #: PATCH or DELETE route fails test_every_state_changing_route_is_classified until it is listed here
 #: (and in docs/OPERATIONS.md, "Which writes AAB_ADMIN_WRITES covers").
 ADMIN_WRITES = {
     # Change the policy file or the token set: off unless AAB_ADMIN_WRITES=1 (403 with the CLI command).
-    "/v1/agents": "operator",
-    "/v1/policy/propose/apply": "operator",
-    "/v1/tokens/reload": "operator",
+    "POST /v1/agents": "operator",
+    "POST /v1/policy/propose/apply": "operator",
+    "POST /v1/tokens/reload": "operator",
 }
 ROLE_GATED = {
     # Stay on with admin writes off: the `aab` CLI makes these calls over the API (so writes off must
     # not take them away), they are incident response or a person's approval rather than a change of
     # configuration, and each is a signed control record. An auditor token can call none of them.
-    "/v1/freeze": "operator or responder (containment; AgentXDR's machine contract)",
-    "/v1/unfreeze": "operator (step-up) or responder (its own freezes)",
-    "/v1/instances/release": "operator, step-up",
-    "/v1/tokens/{name}/revoke": "operator, step-up (an emergency)",
-    "/v1/policy/reload": "operator (activates the file the host wrote: how `aab enroll` takes effect)",
-    "/v1/escalations/{escalation_id}/approve": "approver (a person's decision)",
-    "/v1/escalations/{escalation_id}/reject": "approver (a person's decision)",
-    "/v1/federation/discover": "operator (fetches peers' signed cards into quarantine and reputation)",
+    "POST /v1/freeze": "operator or responder (containment; AgentXDR's machine contract)",
+    "POST /v1/unfreeze": "operator (step-up) or responder (its own freezes)",
+    "POST /v1/instances/release": "operator, step-up",
+    "POST /v1/tokens/{name}/revoke": "operator, step-up (an emergency)",
+    "POST /v1/policy/reload": "operator (activates the file the host wrote: how `aab enroll` takes effect)",
+    "POST /v1/escalations/{escalation_id}/approve": "approver (a person's decision)",
+    "POST /v1/escalations/{escalation_id}/reject": "approver (a person's decision)",
+    "POST /v1/federation/discover": "operator (fetches peers' signed cards into quarantine and reputation)",
 }
 DATA_PLANE = {
     # The enforcement points' calls: pep only.
-    "/v1/decide": "pep",
-    "/v1/credentials/redeem": "pep",
-    "/v1/observations": "pep",
-    "/v1/outages": "pep",
+    "POST /v1/decide": "pep",
+    "POST /v1/credentials/redeem": "pep",
+    "POST /v1/observations": "pep",
+    "POST /v1/outages": "pep",
 }
 NO_BEARER = {
     # No token: verifies a signature and changes nothing, or is checked by the sending peer's signature.
-    "/v1/decisions/verify": "public; verifies signatures only",
-    "/v1/federation/reports": "a peer's signed report",
+    "POST /v1/decisions/verify": "public; verifies signatures only",
+    "POST /v1/federation/reports": "a peer's signed report",
 }
 CONSOLE_RECORDS = {
     # Any console role, auditor included: they only add a coalesced signed record of the sign-in or out.
-    "/v1/console/signin": "operator, approver or auditor",
-    "/v1/console/signout": "operator, approver or auditor",
+    "POST /v1/console/signin": "operator, approver or auditor",
+    "POST /v1/console/signout": "operator, approver or auditor",
 }
 CLASSIFIED = {**ADMIN_WRITES, **ROLE_GATED, **DATA_PLANE, **NO_BEARER, **CONSOLE_RECORDS}
 
@@ -236,11 +246,12 @@ def _routes(routes):
 
 
 def _writes(app):
+    """Every state-changing route as "METHOD path", so a second method on a listed path (say
+    DELETE /v1/freeze) is a new entry that must be classified too."""
     out = set()
     for route in _routes(app.routes):
-        methods = set(getattr(route, "methods", None) or ())
-        if methods - {"GET", "HEAD", "OPTIONS"}:
-            out.add(route.path)
+        for method in set(getattr(route, "methods", None) or ()) - {"GET", "HEAD", "OPTIONS"}:
+            out.add(f"{method} {route.path}")
     return out
 
 
@@ -254,26 +265,28 @@ def test_every_state_changing_route_is_classified(plane):
     assert len(CLASSIFIED) == sum(map(len, (ADMIN_WRITES, ROLE_GATED, DATA_PLANE, NO_BEARER, CONSOLE_RECORDS)))
 
 
-def _url(path):
-    return path.replace("{name}", "oncall").replace("{escalation_id}", "esc-1")
+def _call(route):
+    """("POST", "/v1/tokens/oncall/revoke") from a "METHOD path" key."""
+    method, path = route.split(" ", 1)
+    return method, path.replace("{name}", "oncall").replace("{escalation_id}", "esc-1")
 
 
-@pytest.mark.parametrize("path", sorted(set(ADMIN_WRITES) | set(ROLE_GATED) | set(DATA_PLANE)))
+@pytest.mark.parametrize("route", sorted(set(ADMIN_WRITES) | set(ROLE_GATED) | set(DATA_PLANE)))
 @pytest.mark.parametrize("admin_writes", [False, True])
-def test_an_auditor_token_changes_nothing(plane, path, admin_writes):
+def test_an_auditor_token_changes_nothing(plane, route, admin_writes):
     """With writes on or off, a read-only token is refused on every write before anything runs."""
     c = client(plane, admin_writes=admin_writes)
     head = plane.ledger.head
-    r = c.post(_url(path), json={}, headers=H("aud"))
-    assert r.status_code == 403 and r.json()["detail"] == "token lacks the required role", (path, r.text)
+    r = c.request(*_call(route), json={}, headers=H("aud"))
+    assert r.status_code == 403 and r.json()["detail"] == "token lacks the required role", (route, r.text)
     assert plane.ledger.head == head
 
 
-@pytest.mark.parametrize("path", sorted(ADMIN_WRITES))
-def test_admin_writes_off_refuse_an_operator_with_the_cli(plane, path):
+@pytest.mark.parametrize("route", sorted(ADMIN_WRITES))
+def test_admin_writes_off_refuse_an_operator_with_the_cli(plane, route):
     c = client(plane)
     head = plane.ledger.head
-    r = c.post(_url(path), json={}, headers=H("op"))
+    r = c.request(*_call(route), json={}, headers=H("op"))
     assert r.status_code == 403 and r.json()["detail"] == "admin writes are disabled on this node" and r.json()["cli"]
     assert plane.ledger.head == head
 

@@ -68,7 +68,7 @@ PDP:
 | `AAB_AGENTXDR_URL`, `AAB_AGENTXDR_TOKEN`, `AAB_AGENTXDR_TIMEOUT_S` | AgentXDR hold check (off when the URL is unset). Before answering, each decision is sent to AgentXDR's `POST /v1/check` (token with its `ingest` role; timeout default 2.0 s). A call AgentXDR holds that policy would allow becomes `escalate`. See "AgentXDR hold check" below |
 | `AAB_ADMIN_WRITES=1` | Let operators enroll agents, apply proposed grants and reload the tokens file over the API (and so from the console). The policy file must then be writable by the service user. Off by default: those calls answer 403 with the CLI command to run instead. Emergency actions (freeze, unfreeze, instance release, token revoke) do not need it; "Which writes AAB_ADMIN_WRITES covers" lists every write and why |
 | `AAB_CONSOLE_IDLE_MINUTES` | Minutes without a person's input (pointer, key, wheel, touch) before the console signs out and records why; background polling does not count. Default 15, 0 turns it off, at most 1440 |
-| `AAB_CONSOLE_ORIGINS` | Comma-separated exact origins (`scheme://host[:port]`) allowed to send writes when a proxy in front of the broker rewrites `Host`, for a console embedded behind another front end. Empty by default; same-origin use needs nothing |
+| `AAB_CONSOLE_ORIGINS` | Comma-separated exact origins (`scheme://host[:port]`) allowed to send writes when a proxy in front of the broker terminates TLS (the browser's origin is `https://` while the node is reached over plain http) or rewrites `Host`, for a console behind another front end. Empty by default; a browser talking to the node directly needs nothing |
 | `AAB_CONSOLE_DIR` | Serve the console from this directory instead of the one in the package |
 | `AAB_CONSOLE_BASE_PATH` | The path a front door serves this node under, such as `/authz` (empty by default: the node is reached at the root). The front door strips it before relaying, so the node's routes do not move; the node writes it into the console page, which then sends every API call under it. `/` and URL-safe segments only, no trailing slash, no `.` or `..`; anything else stops `aab serve` with one line. See "Console behind a front door" |
 | `AAB_CONSOLE_CREDENTIALS` | `omit` (default) or `same-origin`: whether the console's requests carry this origin's own cookies, for a front door that signs people in with a cookie. The node never reads a cookie; every API call still needs the bearer token. `include` is not offered. See "Console behind a front door" |
@@ -269,7 +269,11 @@ its API under a prefix on its own origin:
   cookies, so the front door can ask "is a person signed in?" on every API path, not only on the
   page. Without it (`omit`, the default) a front door that redirects an unsigned request to its
   sign-in page makes every API call fail, because the console never follows a redirect.
-- If the front door rewrites `Host`, list its origin in `AAB_CONSOLE_ORIGINS`.
+- If the front door terminates TLS or rewrites `Host`, list its origin (for example
+  `https://dashboard.example`) in `AAB_CONSOLE_ORIGINS`. The node checks a write's `Origin` against
+  the scheme it was reached on and its `Host`; behind a TLS front door that scheme is http, and
+  `aab serve` trusts `X-Forwarded-Proto` only from 127.0.0.1, so without the setting every console
+  sign-in is refused (403, "cross-site request refused (Origin)"). It fails closed, never open.
 
 Why `same-origin` keeps cross-site request forgery closed: the node never reads a cookie. Every
 API call still needs the bearer token in the `Authorization` header, which only the console's own

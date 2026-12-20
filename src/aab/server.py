@@ -440,18 +440,25 @@ def create_app(
     app.state.console_idle_s = console_idle_s
     app.state.console_origins = frozenset(console_origins)
     console_last: dict[tuple[str, str], tuple[float, str]] = {}
-    console_last_lock = threading.Lock()
+    console_key_locks: dict[tuple[str, str], threading.Lock] = {}
+    console_last_lock = threading.Lock()  # guards the two dicts only, never held across a write
 
     def console_record_once(name: str, kind: str, window_s: float, write: Callable[[], str]) -> tuple[str, bool]:
         """(record id, written now): ``write()`` runs unless this token has a ``kind`` record under
-        ``window_s`` old. The check, the write and the note are one step under the lock, so a burst
-        of concurrent requests records once."""
+        ``window_s`` old. The check, the write and the note are one step under that (token, kind)'s
+        own lock, so a burst of concurrent requests records once, while other tokens' sign-ins and
+        exports never queue behind a slow signed write."""
+        key = (name, kind)
         with console_last_lock:
-            hit = console_last.get((name, kind))
+            key_lock = console_key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            with console_last_lock:
+                hit = console_last.get(key)
             if hit and time.monotonic() - hit[0] < window_s:
                 return hit[1], False
             record_id = write()
-            console_last[(name, kind)] = (time.monotonic(), record_id)
+            with console_last_lock:
+                console_last[key] = (time.monotonic(), record_id)
             return record_id, True
 
     def caller_ended(caller: PepCaller, allowed: tuple[str, ...]) -> Optional[str]:
@@ -975,12 +982,13 @@ def create_app(
         """index.html with this deployment's base path and credentials mode in its two meta tags.
 
         Both values were validated at startup (URL-safe characters only), so they need no escaping.
-        A page without the placeholders (an AAB_CONSOLE_DIR of its own) is served unchanged.
+        A page without the placeholders (an AAB_CONSOLE_DIR of its own) is served unchanged, in
+        whatever encoding it is in: the replacement works on bytes, so it never decodes the page.
         """
-        text = page.decode("utf-8")
-        text = text.replace(_BASE_META, f'<meta name="bp-console-base" content="{console_base_path}">', 1)
-        text = text.replace(_CREDENTIALS_META, f'<meta name="bp-console-credentials" content="{console_credentials}">', 1)
-        return text.encode("utf-8")
+        page = page.replace(_BASE_META.encode("ascii"),
+                            f'<meta name="bp-console-base" content="{console_base_path}">'.encode("ascii"), 1)
+        return page.replace(_CREDENTIALS_META.encode("ascii"),
+                            f'<meta name="bp-console-credentials" content="{console_credentials}">'.encode("ascii"), 1)
 
     @app.get("/console/{name}", include_in_schema=False)
     def console_file(name: str) -> Response:

@@ -23,6 +23,14 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
   `c8d17709e85a62b3d93cd82767feb94fb624076bf308fb1e9b1565a9c71efe19` (AgentXDR's page has no
   meta tags, so its behaviour does not change).
 
+### Upgrade note
+
+- **A node behind a proxy that terminates TLS, or that rewrites `Host` (nginx's default
+  `proxy_set_header Host $proxy_host`), now needs `AAB_CONSOLE_ORIGINS`** set to the origin the
+  browser uses (for example `https://dashboard.example`). The stricter cross-site check no longer
+  lets `Sec-Fetch-Site: same-origin` vouch for an `Origin` that names another scheme or host, so
+  without the setting console sign-in answers 403. It fails closed.
+
 ### Security
 
 - **Every answer carries `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`**, not

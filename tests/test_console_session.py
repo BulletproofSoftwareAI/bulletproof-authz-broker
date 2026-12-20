@@ -160,6 +160,21 @@ def test_configured_origin_passes(env):
     assert c.post("/v1/console/signin", headers=hdr).status_code == 403
 
 
+def test_tls_front_door_needs_its_origin_configured(env):
+    # A front door that terminates TLS relays plain http: the node sees scheme http and the
+    # browser's Origin says https, with Host unchanged and Sec-Fetch-Site same-origin. The node
+    # refuses that write unless the operator lists the origin (docs/OPERATIONS.md, "Console behind
+    # a front door"); X-Forwarded-Proto from a peer the server does not trust changes nothing.
+    hdr = {**H("op"), "Origin": "https://testserver", "Sec-Fetch-Site": "same-origin"}
+    plain = env["client"]
+    assert plain.post("/v1/console/signin", headers=hdr).status_code == 403
+    assert plain.post("/v1/console/signin", headers={**hdr, "X-Forwarded-Proto": "https"}).status_code == 403
+    configured = env["app"](console_origins=frozenset({"https://testserver"}))
+    assert configured.post("/v1/console/signin", headers=hdr).status_code == 200
+    # Listing the https origin lets nothing else in.
+    assert configured.post("/v1/console/signin", headers={**hdr, "Origin": "https://evil.example"}).status_code == 403
+
+
 def test_refusal_is_checked_before_authentication(env):
     # A cross-site request learns nothing about the token: it is refused first.
     r = env["client"].post("/v1/console/signin", headers={"Sec-Fetch-Site": "cross-site"})
