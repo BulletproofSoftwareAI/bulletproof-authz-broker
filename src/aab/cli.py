@@ -265,6 +265,13 @@ def cmd_serve(args: argparse.Namespace) -> None:
         if not os.environ.get(var):
             _die(f"{var} is not set (see `aab init`)")
     check_tokens_file(os.environ["AAB_TOKENS_FILE"])
+    from .server import parse_base_path, parse_console_credentials
+
+    for var, parse in (("AAB_CONSOLE_BASE_PATH", parse_base_path), ("AAB_CONSOLE_CREDENTIALS", parse_console_credentials)):
+        try:
+            parse(os.environ.get(var))
+        except ValueError as exc:
+            _die(str(exc))
     uvicorn.run("aab.server:app_from_env", factory=True, host=args.host, port=args.port, workers=1, log_level="info")
 
 

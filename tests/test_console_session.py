@@ -160,6 +160,21 @@ def test_configured_origin_passes(env):
     assert c.post("/v1/console/signin", headers=hdr).status_code == 403
 
 
+def test_tls_front_door_needs_its_origin_configured(env):
+    # A front door that terminates TLS relays plain http: the node sees scheme http and the
+    # browser's Origin says https, with Host unchanged and Sec-Fetch-Site same-origin. The node
+    # refuses that write unless the operator lists the origin (docs/OPERATIONS.md, "Console behind
+    # a front door"); X-Forwarded-Proto from a peer the server does not trust changes nothing.
+    hdr = {**H("op"), "Origin": "https://testserver", "Sec-Fetch-Site": "same-origin"}
+    plain = env["client"]
+    assert plain.post("/v1/console/signin", headers=hdr).status_code == 403
+    assert plain.post("/v1/console/signin", headers={**hdr, "X-Forwarded-Proto": "https"}).status_code == 403
+    configured = env["app"](console_origins=frozenset({"https://testserver"}))
+    assert configured.post("/v1/console/signin", headers=hdr).status_code == 200
+    # Listing the https origin lets nothing else in.
+    assert configured.post("/v1/console/signin", headers={**hdr, "Origin": "https://evil.example"}).status_code == 403
+
+
 def test_refusal_is_checked_before_authentication(env):
     # A cross-site request learns nothing about the token: it is refused first.
     r = env["client"].post("/v1/console/signin", headers={"Sec-Fetch-Site": "cross-site"})
@@ -172,11 +187,20 @@ def test_refusal_is_checked_before_authentication(env):
         ({}, False),
         ({"origin": "http://h:1"}, False),
         ({"origin": "http://h:2"}, True),
-        ({"origin": "https://h:1"}, False),
+        # Only the scheme the request arrived on (http here): no downgrade or cross-scheme pass.
+        ({"origin": "https://h:1"}, True),
         ({"origin": "http://h:1/path"}, True),
         ({"origin": "http://h:1.evil"}, True),
         ({"sec-fetch-site": "none"}, False),
-        ({"sec-fetch-site": "same-origin", "origin": "http://other"}, False),
+        # Sec-Fetch-Site never vouches for an Origin naming another host (round-2 review, N5).
+        ({"sec-fetch-site": "same-origin", "origin": "http://other"}, True),
+        ({"sec-fetch-site": "none", "origin": "https://evil.example"}, True),
+        ({"sec-fetch-site": "same-origin", "origin": "null"}, True),
+        ({"sec-fetch-site": "same-origin", "origin": "http://h:1"}, False),
+        ({"sec-fetch-site": "same-site", "origin": "http://h:1"}, True),
+        ({"origin": "http://h:1?x=1"}, True),
+        ({"origin": "http://h:1#x"}, True),
+        ({"origin": "http://user@h:1"}, True),
     ],
 )
 def test_cross_site_refusal_rules(headers, refused):
@@ -245,7 +269,50 @@ def test_exports_are_spaced_per_token(env):
     ],
 )
 def test_origin_host_comparison_is_normalized(origin, host, refused):
-    assert (cross_site_refusal("POST", {"host": host, "origin": origin}, frozenset()) is not None) is refused
+    scheme = origin.split(":", 1)[0].lower()  # the request arrived on the Origin's own scheme here
+    assert (cross_site_refusal("POST", {"host": host, "origin": origin}, frozenset(), scheme) is not None) is refused
+
+
+def test_the_request_scheme_decides_not_the_origin_s():
+    hdrs = {"host": "x.example", "origin": "http://x.example"}
+    assert cross_site_refusal("POST", hdrs, frozenset(), "http") is None
+    assert cross_site_refusal("POST", hdrs, frozenset(), "https") is not None
+
+
+def test_a_header_sent_twice_is_refused():
+    from starlette.datastructures import Headers
+
+    two_origins = Headers(raw=[(b"host", b"h:1"), (b"origin", b"http://h:1"), (b"origin", b"http://evil")])
+    assert "twice" in cross_site_refusal("POST", two_origins, frozenset())
+    two_sites = Headers(raw=[(b"host", b"h:1"), (b"sec-fetch-site", b"same-origin"), (b"sec-fetch-site", b"cross-site")])
+    assert "twice" in cross_site_refusal("POST", two_sites, frozenset())
+    one = Headers(raw=[(b"host", b"h:1"), (b"origin", b"http://h:1"), (b"sec-fetch-site", b"same-origin")])
+    assert cross_site_refusal("POST", one, frozenset()) is None
+
+
+def test_a_configured_origin_passes_from_another_site():
+    hdrs = {"host": "node:8440", "origin": "https://console.example", "sec-fetch-site": "same-site"}
+    assert cross_site_refusal("POST", hdrs, frozenset({"https://console.example"})) is None
+    assert cross_site_refusal("POST", hdrs, frozenset()) is not None
+
+
+def test_signout_checks_the_token_before_the_body(env):
+    c = env["client"]
+    assert c.post("/v1/console/signout", content=b"{not json").status_code == 401
+    assert c.post("/v1/console/signout", content=b"{not json", headers=H("aud")).status_code == 422
+    assert c.post("/v1/console/signout", json={"cause": "bogus"}, headers=H("aud")).status_code == 422
+    assert c.post("/v1/console/signout", content=b"x" * 5000, headers=H("aud")).status_code == 413
+    assert c.post("/v1/console/signout", headers=H("aud")).status_code == 200
+
+
+def test_a_burst_of_signins_records_once(env):
+    from concurrent.futures import ThreadPoolExecutor
+
+    c, plane = env["client"], env["plane"]
+    with ThreadPoolExecutor(16) as pool:
+        codes = list(pool.map(lambda _: c.post("/v1/console/signin", headers=H("aud")).status_code, range(32)))
+    assert codes == [200] * 32
+    assert len(_console_records(plane, "aab.console.signin")) == 1
 
 
 def test_configured_origins_are_normalized():
