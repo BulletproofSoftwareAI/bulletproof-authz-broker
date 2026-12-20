@@ -110,7 +110,7 @@ environment:
   "mailboxes": ["ap@example.org"],
   "spool": "/var/spool/aab-email/results.jsonl",
   "outage_journal": "/var/spool/aab-email/outages.jsonl",
-  "error_log": "/var/spool/aab-email/errors.jsonl",
+  "error_log": "/var/log/aab-email/errors.jsonl",
   "ca_file": "/etc/aab-email/broker-ca.pem",
   "timeout_s": 10.0
 }
@@ -121,12 +121,19 @@ environment:
   refuses it otherwise. The spool, the outage journal and the error log are created `0600`.
 - `timeout_s` (default 10, at most 120) must be well above the slowest decision your broker
   gives, including any hold check it makes. See [Retries](#retries-timeouts-and-outages).
-- `error_log` is where the script writes why it deferred a message. Nothing else records it.
+- `error_log` is where the script writes why it deferred or rejected a message. Nothing else
+  records it. It is also where the script keeps a decided intent the spool could not take
+  (see [What the script returns](#what-the-script-returns)), so put it in a different
+  directory from the spool, on a different filesystem if you can (here `/var/log/aab-email/`,
+  owned by `aab-email`): a full disk, a wrong owner or a read-only mount that stops the spool
+  then does not stop `error_log` too.
 - `ca_file` (optional) is the CA certificate of a TLS proxy signed by your own CA. When it
   is set, only that CA is trusted for the broker connection. Without it, the script trusts
   the public CA bundle that ships with its Python packages (certifi), **not** your operating
-  system's trust store, whatever the environment. Only `SSL_CERT_FILE`, `SSL_CERT_DIR` and
-  proxy variables would change that, and the MTA starts the script without them.
+  system's trust store. Without `ca_file`, only `SSL_CERT_FILE` or `SSL_CERT_DIR` in the
+  environment would change that, and the MTA starts the script without them. Proxy variables
+  (`HTTPS_PROXY` and the like) change nothing: the script gives httpx its own transport, and
+  httpx then ignores them.
 
 ## 4. Check it, before you wire the MTA
 
@@ -156,7 +163,7 @@ It prints `broker reachable as email-adapter; node id matches` and exits 0.
 
 Any other output from either command means the MTA would defer messages: fix it before
 step 5. A line starting `4.3.5` is a settings problem; the line names the error, and for a
-delivery `/var/spool/aab-email/errors.jsonl` has the detail. `4.4.1 broker not reached: ConnectError` while the broker is up usually means the
+delivery `/var/log/aab-email/errors.jsonl` has the detail. `4.4.1 broker not reached: ConnectError` while the broker is up usually means the
 proxy's CA is not trusted: set `ca_file`. `4.4.1 broker refused the token` means the token is
 wrong, expired or revoked.
 
@@ -214,26 +221,47 @@ that on a real message after wiring. A message your milter skipped (for example 
 `milter_default_action = accept`) then has no trusted header, so its sender is unverified
 and the mail is quarantined: the safe outcome.
 
-Then `postfix reload`. The `aab-email` user owns `/etc/aab-email/pep.token` and
-`/var/spool/aab-email/`.
+Then `postfix reload`. The `aab-email` user owns `/etc/aab-email/pep.token`,
+`/var/spool/aab-email/` and `/var/log/aab-email/`.
 
 ## What the script returns
 
-pipe(8) bounces a message on any exit status it does not know, and reports what the command
-wrote to standard output and standard error, in the bounce notice too. So the script returns
-only these, writes one short line to standard output and nothing to standard error:
+pipe(8) bounces a message on any exit status it does not know. It logs a limited amount of
+what the command wrote to standard output and standard error, reports it in the delivery
+status notice too, and takes an RFC 3463 code at the start of that output over the exit
+status. So the script returns only these and writes one short line to standard output. It
+writes to standard error only in the one case below where nothing else can keep a decision.
 
 - `0`: handled and recorded.
 - `75` (EX_TEMPFAIL), with an RFC 3463 code on standard output; the MTA keeps the message
   and retries:
   - `4.4.1`: the broker gave no decision for a signed intent. It was unreachable, timed out,
     or refused the token (wrong, expired, revoked, or rate-limited). The adapter fails
-    closed, so the script defers rather than record a denial that is only an outage.
+    closed, so the script defers rather than record a denial that is only an outage. If the
+    broker had recorded its decision before the answer was lost (a timeout, or a 5xx from a
+    proxy in front of it), the retry is denied as `message replayed`: see
+    [Retries](#retries-timeouts-and-outages) for finding the first decision.
   - `4.3.0`: the spool could not be written, or the adapter failed on this message. The
     reason is in `error_log`, never in the reply. If the message was a signed intent the
     broker had already decided, the retry is denied as `message replayed`, because the
     intent's id is spent. The decided line, with its signed decision, is then in `error_log`
-    under `record`: after fixing the spool, append that `record` to it as one line.
+    under `record`. After fixing the spool:
+    1. Look for the line's `decision_id` in the spool first (`grep` for it). If the spool
+       took the whole line and only the final sync failed, it is already there: do not
+       append it again.
+    2. If the spool's last byte is not a newline (a write the full disk cut short; check with
+       `tail -c 1`), add one, so the recovered line does not join that fragment.
+    3. Append that `record` to the spool as one line.
+
+    `allowed()` below refuses a decision older than its `max_age_s` (3600 seconds there).
+    A line recovered later than that is never actionable, whatever it says: handle the
+    request by hand, or ask the sender to send it again.
+
+    If `error_log` could not be written either, or is not set, the line is lost. The script
+    then writes `decision <decision_id> (<outcome>) was not recorded` on standard error,
+    after the reply, so your MTA's log keeps the decision id (if its limit on command
+    output leaves room). The broker's ledger still has that decision (`aab export`), but
+    not a line the agent can act on: handle it as for a late recovery above.
   - `4.3.5`: the settings are broken.
 
 A message that keeps being deferred stays queued until Postfix's `maximal_queue_lifetime`
@@ -266,7 +294,7 @@ The spool is where trust passes from the broker to your agent. A line means:
 | `intent` | `allow` | may act, **only** on the values `allowed()` below returns, and only once per `decision_id` |
 | `intent` | `escalate` | **nothing, ever.** See [Escalations](#escalations) |
 | `intent` | `deny` | nothing; `reason` says why (`message replayed`: see above) |
-| `rejected` | | nothing: the message could not be read (a character set Python does not know). It is recorded once, exit 0, rather than deferred and later bounced to a sender who may be forged. `actionable` is always `false` |
+| `rejected` | | nothing: the message could not be read (a character set Python does not know). It is recorded once, exit 0, rather than deferred and later bounced to a sender who may be forged. `message_id` and `from` (as written in the headers, unverified) and `sha256` (of the message as delivered) say which message it was. `actionable` is always `false` |
 | `triage` | | nothing: a person reads `subject` and `excerpt` (defanged, fenced) with `sender_verified`, `flags` and `disposition` (`quarantine` or `route` to `queue`). `actionable` is always `false` |
 
 Each intent line carries the broker's signed decision in `decision` and the request the
@@ -314,7 +342,8 @@ A decision expires soon after it is issued (its `expires_at`). `max_age_s` repla
 and the agent acting on it.
 
 Keep the `decision_id`s you have acted on and skip any you have seen: a reader that starts
-again from the top of the file would otherwise act twice.
+again from the top of the file would otherwise act twice. Skip a line that is not valid
+JSON: it is what is left of a write a full disk cut short.
 
 The spool is `0600` and owned by `aab-email`. Run the agent's reader as that user on the mail
 host, or forward new lines to wherever the agent runs over a channel that authenticates the
@@ -352,4 +381,6 @@ so the recipient can verify who sent it and that it was authorized. If not, it r
   `tests/test_email_handoff_example.py`.
 - A signed part in a character set Python does not know makes the adapter raise instead of
   recording a triage item. The script records such a message as a `rejected` line (exit 0)
-  and logs the `LookupError` in `error_log`.
+  and logs the `LookupError` in `error_log`. Only `LookupError` itself means that: a
+  `KeyError` or `IndexError` (an adapter bug) defers the message (`4.3.0`) like any other
+  error.

@@ -20,7 +20,7 @@ because an MTA usually starts delivery commands with an empty environment
       "mailboxes": ["ap@example.org"],             the addresses this adapter receives for
       "spool": "/var/spool/aab-email/results.jsonl",
       "outage_journal": "/var/spool/aab-email/outages.jsonl",
-      "error_log": "/var/spool/aab-email/errors.jsonl",
+      "error_log": "/var/log/aab-email/errors.jsonl",  not beside the spool: see the guide
       "ca_file": "/etc/aab-email/broker-ca.pem",      optional: CA for a private-CA TLS proxy
       "timeout_s": 10.0
     }
@@ -47,20 +47,27 @@ the message on any status it does not know, so this script returns only these:
         script's settings are broken (4.3.5). The MTA keeps the message queued
         and retries until its queue lifetime runs out.
 
-pipe(8) reports what the command writes to standard output and standard error,
-in a bounce notice too. This script writes one short line to standard output
-and nothing else: no exception text, no traceback. Details go to `error_log`.
+pipe(8) logs a limited amount of what the command writes to standard output and
+standard error, and reports it in a delivery status notice too. This script writes
+one short line to standard output: no exception text, no traceback. Details go to
+`error_log`. Only when a decided intent can be written neither to the spool nor to
+`error_log` does it add a second line, on standard error, naming the broker's
+decision id, so the mail log keeps at least that.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import fcntl
+import hashlib
 import ipaddress
 import json
 import os
 import ssl
 import sys
 from datetime import datetime, timezone
+from email import policy as email_policy
+from email.parser import BytesParser
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -207,8 +214,13 @@ def result_record(result, request: dict | None = None) -> dict:
 
 def append_line(path: str, record: dict) -> None:
     line = (json.dumps(record, sort_keys=True, default=list) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
     try:
+        fcntl.flock(fd, fcntl.LOCK_EX)  # deliveries run in parallel: check the last byte and append as one step
+        size = os.fstat(fd).st_size
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            # An earlier write was cut short (a full disk): end that fragment so this line stays whole.
+            line = b"\n" + line
         view = memoryview(line)
         while view:  # a full disk can take part of a line; never report success on a short write
             written = os.write(fd, view)
@@ -220,19 +232,47 @@ def append_line(path: str, record: dict) -> None:
         os.close(fd)
 
 
-def log_error(path: str | None, stage: str, exc: BaseException, record: dict | None = None) -> None:
-    """Record why a message was deferred, for the operator. Never raises. With record, the spool line that
-    could not be written: for a decided intent it is the only copy of the broker's decision."""
+def log_error(path: str | None, stage: str, exc: BaseException, record: dict | None = None,
+              message: dict | None = None) -> bool:
+    """Record why a message was deferred or rejected, for the operator. Never raises; returns whether the entry
+    was written. With record, the spool line that could not be written: for a decided intent it is the only
+    copy of the broker's decision. With message, which message it was (message_ref), never its body."""
     if not path:
-        return
+        return False
     entry = {"at": datetime.now(timezone.utc).isoformat(), "stage": stage,
              "error": type(exc).__name__, "detail": str(exc)[:500]}
+    if message is not None:
+        entry.update(message)
     if record is not None:
         entry["record"] = record
     try:
         append_line(path, entry)
     except Exception:
+        return False
+    return True
+
+
+def message_ref(raw: bytes) -> dict:
+    """What tells the operator which message this was: its Message-ID and sender as written in the headers
+    (unverified, cut to 256 characters), and a sha256 of the bytes the MTA delivered. Never the body."""
+    ref: dict = {"message_id": None, "from": None, "sha256": hashlib.sha256(raw).hexdigest()}
+    try:
+        headers = BytesParser(policy=email_policy.compat32).parsebytes(raw, headersonly=True)
+        for key, name in (("message_id", "Message-ID"), ("from", "From")):
+            value = headers.get(name)
+            if value is not None:
+                ref[key] = " ".join(str(value).split())[:256] or None
+    except Exception:
         pass
+    return ref
+
+
+def _kept_nowhere(record: dict) -> str | None:
+    """The line for standard error when a decided intent reached neither the spool nor error_log: the decision
+    id and outcome only, which are short enough for the MTA's log and safe in a delivery status notice."""
+    if record.get("kind") != "intent":
+        return None
+    return f"decision {record.get('decision_id')} ({record.get('outcome')}) was not recorded"
 
 
 def _error_log_of(path: str) -> str | None:
@@ -245,25 +285,31 @@ def _error_log_of(path: str) -> str | None:
 
 
 def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tuple[int, str]:
-    """Run one message through the adapter. Returns (exit status, line for the MTA)."""
+    """Run one message through the adapter. Returns (exit status, line for the MTA). When a decided intent
+    reached neither the spool nor error_log, adapter.kept_nowhere holds a short line for standard error."""
     adapter.last_request = None
+    adapter.kept_nowhere = None
     try:
         result = adapter.receive(raw)
-    except LookupError as exc:
-        # A character set Python does not know, which any sender can put in a message: retrying cannot
-        # help, and deferring would end in a bounce to a possibly forged sender. Record it, never actionable.
-        log_error(error_log, "receive", exc)
+    except Exception as exc:
+        if type(exc) is not LookupError:
+            # Whatever else went wrong, an adapter bug included (KeyError and IndexError are LookupErrors too):
+            # defer, never bounce with a traceback, and never drop the message as unreadable.
+            log_error(error_log, "receive", exc, message=message_ref(raw))
+            return EX_TEMPFAIL, "4.3.0 email adapter error; the message stays queued"
+        # A character set Python does not know (codecs raise LookupError itself), which any sender can put in
+        # a message: retrying cannot help, and deferring would end in a bounce to a possibly forged sender.
+        # Record it, never actionable, with what identifies the message.
+        ref = message_ref(raw)
+        log_error(error_log, "receive", exc, message=ref)
         record = {"received_at": datetime.now(timezone.utc).isoformat(), "kind": "rejected", "actionable": False,
-                  "reason": "the message could not be read (unknown character set)"}
+                  "reason": "the message could not be read (unknown character set)", **ref}
         try:
             append_line(spool, record)
         except Exception as exc2:
             log_error(error_log, "spool", exc2, record)
             return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"
         return EX_OK, "handled as rejected"
-    except Exception as exc:  # whatever else the message held: defer, never bounce with a traceback
-        log_error(error_log, "receive", exc)
-        return EX_TEMPFAIL, "4.3.0 email adapter error; the message stays queued"
     if result.kind == "intent" and result.intent.decision.fail_closed:
         return EX_TEMPFAIL, "4.4.1 authorization broker gave no decision; try again later"
     record = result_record(result, getattr(adapter, "last_request", None))
@@ -271,8 +317,10 @@ def handle(raw: bytes, adapter, spool: str, error_log: str | None = None) -> tup
         append_line(spool, record)
     except Exception as exc:
         # The broker has already spent the intent's id: a retry is denied as `message replayed`. Keep the
-        # line, with its signed decision, in error_log so the operator can append it to the spool.
-        log_error(error_log, "spool", exc, record)
+        # line, with its signed decision, in error_log so the operator can append it to the spool. If that
+        # fails too, leave the decision id for the MTA's log: the last trace of the decision on this host.
+        if not log_error(error_log, "spool", exc, record):
+            adapter.kept_nowhere = _kept_nowhere(record)
         return EX_TEMPFAIL, "4.3.0 cannot record the result; the message stays queued"
     return EX_OK, f"handled as {result.kind}"
 
@@ -303,7 +351,9 @@ def main(argv: list[str]) -> int:
         print("4.3.0 cannot read the message; it stays queued")
         return EX_TEMPFAIL
     status, line = handle(raw, adapter, cfg["spool"], cfg.get("error_log"))
-    print(line)
+    print(line, flush=True)  # first: pipe(8) takes the status code from the start of the output
+    if getattr(adapter, "kept_nowhere", None):
+        print(adapter.kept_nowhere, file=sys.stderr, flush=True)
     return status
 
 

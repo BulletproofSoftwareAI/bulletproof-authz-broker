@@ -1,11 +1,13 @@
 """Run examples/email-handoff.py against the real adapter and a real plane."""
 
 import importlib.util
+import io
 import json
 import os
 import ssl
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import httpx
@@ -142,6 +144,77 @@ def test_an_unknown_charset_is_recorded_once_as_rejected_not_deferred(tmp_path):
     rec = lines(spool)[0]
     assert rec["kind"] == "rejected" and rec["actionable"] is False
     assert lines(err)[0]["error"] == "LookupError"
+
+
+def test_a_real_unknown_charset_is_rejected_with_what_identifies_the_message(tmp_path):
+    import hashlib
+    w = world(tmp_path)
+    msg = w["send"]()
+    for part in msg.walk():
+        if part.get_content_type() == "text/plain":
+            part.set_param("charset", "x-bogus")
+    raw = T.delivered(msg)
+    spool, err = tmp_path / "r.jsonl", tmp_path / "errors.jsonl"
+    assert H.handle(raw, w["ours"], str(spool), str(err)) == (0, "handled as rejected")
+    rec = lines(spool)[0]
+    assert rec["kind"] == "rejected" and rec["actionable"] is False
+    assert rec["message_id"] == msg["Message-ID"] and rec["sha256"] == hashlib.sha256(raw).hexdigest()
+    assert rec["from"] == msg["From"]
+    logged = lines(err)[0]
+    assert logged["error"] == "LookupError" and logged["message_id"] == msg["Message-ID"]
+    assert logged["sha256"] == rec["sha256"]
+    # neither file holds the body or the PEP token
+    body = msg.get_body(preferencelist=("plain",)).get_payload(decode=True).strip()
+    for f in (spool, err):
+        text = f.read_bytes()
+        assert body not in text and b"Bearer" not in text
+
+
+def test_an_adapter_keyerror_or_indexerror_is_deferred_not_rejected(tmp_path):
+    for exc in (KeyError("decision"), IndexError("list index out of range")):
+        spool, err = tmp_path / f"r-{type(exc).__name__}.jsonl", tmp_path / f"e-{type(exc).__name__}.jsonl"
+        raw = T.legacy("a@b.example", "hi", "hello")
+        status, line = H.handle(raw, Boom(exc), str(spool), str(err))
+        assert (status, line) == (75, "4.3.0 email adapter error; the message stays queued"), exc
+        assert not spool.exists()
+        logged = lines(err)[0]
+        assert logged["error"] == type(exc).__name__ and logged["message_id"].startswith("<m")
+
+
+def test_an_append_after_a_cut_line_starts_a_new_line(tmp_path):
+    spool = tmp_path / "r.jsonl"
+    spool.write_bytes(b'{"kind": "intent", "decis')  # what a full disk left of an earlier line
+    H.append_line(str(spool), {"kind": "triage", "n": 1})
+    H.append_line(str(spool), {"kind": "triage", "n": 2})
+    text = spool.read_text().splitlines()
+    assert text[0] == '{"kind": "intent", "decis'
+    assert [json.loads(x) for x in text[1:]] == [{"kind": "triage", "n": 1}, {"kind": "triage", "n": 2}]
+
+
+def test_a_decided_intent_kept_nowhere_leaves_its_decision_id_on_stderr_after_the_status(tmp_path, monkeypatch,
+                                                                                        capsys):
+    w = world(tmp_path)
+    H.record_requests(w["ours"])
+    msg = T.delivered(w["send"]())
+    nodir = tmp_path / "nodir"
+    status, line = H.handle(msg, w["ours"], str(nodir / "r.jsonl"), str(nodir / "errors.jsonl"))
+    assert status == 75 and line.startswith("4.3.0")
+    kept = w["ours"].kept_nowhere
+    assert kept.startswith("decision ") and kept.endswith("(allow) was not recorded")
+    decision_id = kept.split()[1]
+    assert w["oplane"].ledger.get(decision_id)["decision"] == "allow"  # the broker's ledger still has it
+    # main() prints the status line first (pipe(8) reads the code from the start), then the decision id
+    cfg = _cfg(tmp_path, spool=str(nodir / "r.jsonl"), error_log=str(nodir / "errors.jsonl"))
+    monkeypatch.setattr(H, "build_adapter", lambda c: w["ours"])
+    second = T.delivered(w["send"](invoice="INV-9"))
+    monkeypatch.setattr(H.sys, "stdin", types.SimpleNamespace(buffer=io.BytesIO(second)))
+    assert H.main(["email-handoff.py", cfg]) == 75
+    out = capsys.readouterr()
+    assert out.out == "4.3.0 cannot record the result; the message stays queued\n"
+    assert out.err.startswith("decision ") and out.err.endswith(" was not recorded\n") and "Bearer" not in out.err
+    # with error_log writable, nothing goes to stderr: the line is kept there
+    H.handle(T.delivered(w["send"](invoice="INV-10")), w["ours"], str(nodir / "r.jsonl"), str(tmp_path / "e.jsonl"))
+    assert w["ours"].kept_nowhere is None and lines(tmp_path / "e.jsonl")[0]["record"]["kind"] == "intent"
 
 
 def test_a_decided_intent_the_spool_cannot_take_is_kept_in_the_error_log(tmp_path):
