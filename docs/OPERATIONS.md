@@ -272,7 +272,8 @@ its API under a prefix on its own origin:
 - If the front door terminates TLS or rewrites `Host`, list its origin (for example
   `https://dashboard.example`) in `AAB_CONSOLE_ORIGINS`. The node checks a write's `Origin` against
   the scheme it was reached on and its `Host`; behind a TLS front door that scheme is http, and
-  `aab serve` trusts `X-Forwarded-Proto` only from 127.0.0.1, so without the setting every console
+  `aab serve` (uvicorn) trusts `X-Forwarded-Proto` only from 127.0.0.1 and ::1 unless
+  `FORWARDED_ALLOW_IPS` says otherwise, so without the setting every console
   sign-in is refused (403, "cross-site request refused (Origin)"). It fails closed, never open.
 
 Why `same-origin` keeps cross-site request forgery closed: the node never reads a cookie. Every
