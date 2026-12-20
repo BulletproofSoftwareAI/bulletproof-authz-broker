@@ -34,7 +34,7 @@
 # (https://docs.sigstore.dev/cosign/system_config/installation/) unless --build is used.
 set -eu
 
-VERSION=0.4.0
+VERSION=0.5.0
 REGISTRY_IMAGE=ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:$VERSION
 LOCAL_IMAGE=bulletproof-authz-broker:$VERSION-local
 SERVICE=authz-broker
@@ -298,7 +298,7 @@ cat > compose.yaml <<'COMPOSE'
 name: authz-broker
 services:
   authz-broker:
-    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.4.0}
+    image: ${AAB_IMAGE:-ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.5.0}
     restart: unless-stopped
     ports:
       - "${AAB_BIND:-127.0.0.1}:${AAB_PORT:-8440}:8440"
