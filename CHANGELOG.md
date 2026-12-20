@@ -4,7 +4,18 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
-## Unreleased
+## 0.5.0 — 2026-12-20 — console behind a front door; read-only console
+
+A minor version with several changes that refuse or drop what 0.4.0 accepted, so read the
+upgrade note, Security and Changed sections below before upgrading. Writes: a console sign-in
+from an origin that names another scheme or host (a proxy that terminates TLS or rewrites `Host`
+now needs `AAB_CONSOLE_ORIGINS`) and any browser write marked `same-site`; `POST /v1/unfreeze`,
+`/v1/instances/release` and `/v1/policy/propose/apply` from an operator without a step-up (an
+AgentXDR contain token holding `operator` must be re-minted as `responder`); a second ledger
+export by the same token within 10 seconds (429). Start-up: a tokens file that lists no tokens, or
+a token name with `/`, control characters or surrounding whitespace, stops `aab serve`. Reads: a
+path with a trailing slash is a 404, not a 307 redirect, and `GET /v1/tokens` no longer returns
+`sha256_prefix`. A standalone node with no base path serves the console as before.
 
 ### Added (console behind a front door)
 
