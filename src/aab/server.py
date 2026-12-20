@@ -102,42 +102,55 @@ def normalize_origin(scheme: str, netloc: str) -> str:
     return f"{scheme}://{netloc}"
 
 
-def cross_site_refusal(method: str, headers, allowed_origins: frozenset[str]) -> Optional[str]:
+def _all(headers, name: str) -> list[str]:
+    """Every value of one request header (Starlette's Headers, or a plain mapping in tests)."""
+    if hasattr(headers, "getlist"):
+        return list(headers.getlist(name))
+    value = headers.get(name)
+    return [] if value is None else [value]
+
+
+def _origin_of(value: str) -> Optional[str]:
+    """``scheme://host[:port]`` normalized, or None for anything that is not exactly an origin."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.path or parts.query or parts.fragment or "@" in parts.netloc:
+        return None
+    return normalize_origin(parts.scheme, parts.netloc)
+
+
+def cross_site_refusal(method: str, headers, allowed_origins: frozenset[str], scheme: str = "http") -> Optional[str]:
     """Why a state-changing request looks cross-site, or None to let it through.
 
     Defense in depth: the API takes its token from the Authorization header, which a cross-site
-    form cannot set, so CSRF is already closed. This also refuses a write a browser marks as
-    coming from another site (Sec-Fetch-Site), and, for browsers that do not send that header,
-    one whose Origin is not this host. A request with neither header did not come from a web page
-    (the aab CLI, an enforcement point, AgentXDR) and passes. ``allowed_origins`` are exact
-    origins an operator configured (AAB_CONSOLE_ORIGINS), for a console embedded behind a proxy
-    that rewrites Host; nothing in the request can add to them.
+    form cannot set, so CSRF is already closed. On a write: ``Origin`` or ``Sec-Fetch-Site`` sent
+    twice is refused; an ``Origin`` an operator configured (AAB_CONSOLE_ORIGINS, for a console
+    behind a proxy that rewrites Host; nothing in the request can add to them) passes; otherwise
+    ``Sec-Fetch-Site`` must be ``same-origin`` or ``none`` when present, and an ``Origin``, when
+    present, must be exactly this host on the scheme the request arrived on (``scheme``: the
+    connection's, or X-Forwarded-Proto only where the server is told to trust it). A browser's
+    ``Sec-Fetch-Site`` never vouches for an ``Origin`` that names another host or scheme. A
+    request with neither header did not come from a web page (the aab CLI, an enforcement point,
+    AgentXDR) and passes.
     """
     if method.upper() in _SAFE_METHODS:
         return None
-    origin = headers.get("origin")
-    parts = None
-    if origin is not None:
-        try:
-            parts = urlsplit(origin)
-        except ValueError:
-            return f"{CROSS_SITE_REFUSED} (Origin)"
-        if parts.scheme in ("http", "https") and parts.netloc and not parts.path and normalize_origin(parts.scheme, parts.netloc) in allowed_origins:
-            return None
-    site = headers.get("sec-fetch-site")
-    if site is not None:
-        return None if site in ("same-origin", "none") else f"{CROSS_SITE_REFUSED} (Sec-Fetch-Site: {site[:20]})"
+    origins, sites = _all(headers, "origin"), _all(headers, "sec-fetch-site")
+    if len(origins) > 1 or len(sites) > 1:
+        return f"{CROSS_SITE_REFUSED} (header sent twice)"
+    origin = _origin_of(origins[0]) if origins else None
+    if origins and origin is None:
+        return f"{CROSS_SITE_REFUSED} (Origin)"
+    if origin is not None and origin in allowed_origins:
+        return None
+    if sites and sites[0] not in ("same-origin", "none"):
+        return f"{CROSS_SITE_REFUSED} (Sec-Fetch-Site: {sites[0][:20]})"
     if origin is None:
         return None
     host = headers.get("host") or ""
-    if (
-        parts is not None
-        and parts.scheme in ("http", "https")
-        and parts.netloc
-        and not parts.path
-        and host
-        and normalize_origin(parts.scheme, parts.netloc) == normalize_origin(parts.scheme, host)
-    ):
+    if host and origin == normalize_origin(scheme, host):
         return None
     return f"{CROSS_SITE_REFUSED} (Origin)"
 
@@ -154,6 +167,49 @@ def parse_origins(value: Optional[str]) -> frozenset[str]:
             raise ValueError(f"not an origin (scheme://host[:port]): {item!r}")
         out.add(normalize_origin(parts.scheme, parts.netloc))
     return frozenset(out)
+
+
+#: One segment of AAB_CONSOLE_BASE_PATH: URL-safe characters only, so the value needs no escaping
+#: in the page or in a URL, and never a "." or ".." segment.
+_BASE_SEGMENT = re.compile(r"\A[A-Za-z0-9_~-][A-Za-z0-9._~-]{0,63}\Z")
+#: The fetch credentials modes a deployment may choose for the console (never "include").
+CONSOLE_CREDENTIALS = ("omit", "same-origin")
+#: The two placeholders in the console's index.html that the node fills in when it serves the page.
+_BASE_META = '<meta name="bp-console-base" content="">'
+_CREDENTIALS_META = '<meta name="bp-console-credentials" content="omit">'
+
+
+def parse_base_path(value: Optional[str]) -> str:
+    """AAB_CONSOLE_BASE_PATH: the path a front door serves this node under, e.g. ``/authz``.
+
+    Empty (the default) means the node is reached at the root, as before. Otherwise ``/`` and one
+    or more segments of URL-safe characters, no trailing slash, no ``.`` or ``..``. The front door
+    strips the prefix before it relays a request: the node's own routes do not move. The console
+    page is told the prefix (index.html's ``bp-console-base`` meta tag) and sends every API call under it.
+    """
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if not value.startswith("/") or value.endswith("/") or len(value) > 256:
+        raise ValueError(f"AAB_CONSOLE_BASE_PATH must be empty or /segment[/segment...] with no trailing slash: {value!r}")
+    for seg in value[1:].split("/"):
+        if not _BASE_SEGMENT.match(seg) or seg in (".", ".."):
+            raise ValueError(f"AAB_CONSOLE_BASE_PATH has a segment that is not URL-safe: {value!r}")
+    return value
+
+
+def parse_console_credentials(value: Optional[str]) -> str:
+    """AAB_CONSOLE_CREDENTIALS: ``omit`` (the default) or ``same-origin``.
+
+    ``same-origin`` lets the console's requests carry the cookies of its own origin, for a front
+    door whose own sign-in is a cookie and which asks for it on every path it relays here. The
+    node never reads a cookie: every API call still needs the bearer token. ``include`` (cookies
+    to another origin) is not offered.
+    """
+    value = (value or "").strip() or "omit"
+    if value not in CONSOLE_CREDENTIALS:
+        raise ValueError(f"AAB_CONSOLE_CREDENTIALS must be one of {', '.join(CONSOLE_CREDENTIALS)}: {value!r}")
+    return value
 
 
 def parse_idle_minutes(value: Optional[str]) -> int:
@@ -358,13 +414,20 @@ def create_app(
     console_origins: frozenset[str] = frozenset(),
     export_min_interval_s: float = EXPORT_MIN_INTERVAL_S,
     tokens_path: Optional[str | os.PathLike] = None,
+    console_base_path: str = "",
+    console_credentials: str = "omit",
 ) -> FastAPI:
+    console_base_path = parse_base_path(console_base_path)
+    console_credentials = parse_console_credentials(console_credentials)
     app = FastAPI(
         title="Agent Authorization Broker",
         version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        # No automatic slash redirect: a request for /v1/escalations/ is a 404, not a 307 that
+        # names a URL before any token was checked.
+        redirect_slashes=False,
     )
     app.state.plane = plane
     app.state.tokens = tokens
@@ -377,17 +440,26 @@ def create_app(
     app.state.console_idle_s = console_idle_s
     app.state.console_origins = frozenset(console_origins)
     console_last: dict[tuple[str, str], tuple[float, str]] = {}
-    console_last_lock = threading.Lock()
+    console_key_locks: dict[tuple[str, str], threading.Lock] = {}
+    console_last_lock = threading.Lock()  # guards the two dicts only, never held across a write
 
-    def recent_console_record(name: str, kind: str, window_s: float) -> Optional[str]:
-        """The id of this token's last ``kind`` record if it is under ``window_s`` old."""
+    def console_record_once(name: str, kind: str, window_s: float, write: Callable[[], str]) -> tuple[str, bool]:
+        """(record id, written now): ``write()`` runs unless this token has a ``kind`` record under
+        ``window_s`` old. The check, the write and the note are one step under that (token, kind)'s
+        own lock, so a burst of concurrent requests records once, while other tokens' sign-ins and
+        exports never queue behind a slow signed write."""
+        key = (name, kind)
         with console_last_lock:
-            hit = console_last.get((name, kind))
-        return hit[1] if hit and time.monotonic() - hit[0] < window_s else None
-
-    def note_console_record(name: str, kind: str, record_id: str) -> None:
-        with console_last_lock:
-            console_last[(name, kind)] = (time.monotonic(), record_id)
+            key_lock = console_key_locks.setdefault(key, threading.Lock())
+        with key_lock:
+            with console_last_lock:
+                hit = console_last.get(key)
+            if hit and time.monotonic() - hit[0] < window_s:
+                return hit[1], False
+            record_id = write()
+            with console_last_lock:
+                console_last[key] = (time.monotonic(), record_id)
+            return record_id, True
 
     def caller_ended(caller: PepCaller, allowed: tuple[str, ...]) -> Optional[str]:
         """Why an authenticated caller may no longer be served, or None while its token still holds.
@@ -420,10 +492,16 @@ def create_app(
 
     @app.middleware("http")
     async def _refuse_cross_site_writes(request: Request, call_next):
-        why = cross_site_refusal(request.method, request.headers, app.state.console_origins)
+        why = cross_site_refusal(request.method, request.headers, app.state.console_origins, request.url.scheme)
         if why is not None:
-            return JSONResponse(status_code=403, content={"detail": why})
-        return await call_next(request)
+            response = JSONResponse(status_code=403, content={"detail": why})
+        else:
+            response = await call_next(request)
+        # Every answer, not only the console's files: nothing the API returns (policy, ledger
+        # records, token metadata) is kept by a browser or proxy cache, and nothing is sniffed.
+        response.headers.setdefault("Cache-Control", "no-store")
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        return response
 
     @app.exception_handler(WritesDisabled)
     async def _writes_disabled(_req: Request, exc: WritesDisabled) -> JSONResponse:
@@ -433,7 +511,9 @@ def create_app(
     async def _internal(_req: Request, exc: Exception) -> JSONResponse:
         ref = reference_id()
         logger.error("internal error (reference %s): %s: %s", ref, type(exc).__name__, lg(exc, 2000))
-        return JSONResponse(status_code=500, content={"detail": "internal error", "reference": ref})
+        # Starlette runs this outside the http middleware: the two headers are set here too.
+        return JSONResponse(status_code=500, content={"detail": "internal error", "reference": ref},
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     role = role_dependency
 
@@ -667,22 +747,33 @@ def create_app(
                 f"console sign-in refused: {', '.join(machine)} is a machine role; "
                 "sign in with a person's own operator, approver or auditor token",
             )
-        if recent_console_record(caller.name, "signin", CONSOLE_RECORD_COALESCE_S) is None:
-            rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")
-            note_console_record(caller.name, "signin", rec["decision_id"])
+        console_record_once(
+            caller.name, "signin", CONSOLE_RECORD_COALESCE_S,
+            lambda: plane.record_console_event(actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNIN_CAP, verb="signin")["decision_id"],
+        )
         return whoami(caller)
 
     @app.post("/v1/console/signout")
-    def console_signout(body: SignoutBody = SignoutBody(), caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
-        """The console's sign-out (by the person, or after the idle limit), recorded."""
-        earlier = recent_console_record(caller.name, "signout", CONSOLE_RECORD_COALESCE_S)
-        if earlier is not None:
-            return {"recorded": earlier}
-        rec = plane.record_console_event(
-            actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNOUT_CAP, verb="signout", detail={"cause": body.cause}
-        )
-        note_console_record(caller.name, "signout", rec["decision_id"])
-        return {"recorded": rec["decision_id"]}
+    async def console_signout(request: Request, caller: PepCaller = Depends(role(*CONSOLE_ROLES))) -> dict:
+        """The console's sign-out (by the person, or after the idle limit), recorded.
+
+        The body is read after the token is checked, so a caller without one learns nothing from a
+        malformed body (401, never 422)."""
+        raw = await request.body()
+        if len(raw) > 4096:
+            raise HTTPException(413, "body too large")
+        try:
+            body = SignoutBody.model_validate_json(raw) if raw.strip() else SignoutBody()
+        except ValueError:
+            raise HTTPException(422, "body must be {\"cause\": \"user\" | \"idle\" | \"unload\" | \"error\"}") from None
+
+        def write() -> str:
+            return plane.record_console_event(
+                actor=caller.name, roles=caller.roles, capability=CONSOLE_SIGNOUT_CAP, verb="signout", detail={"cause": body.cause}
+            )["decision_id"]
+
+        record_id, _ = await run_in_threadpool(console_record_once, caller.name, "signout", CONSOLE_RECORD_COALESCE_S, write)
+        return {"recorded": record_id}
 
     @app.get("/v1/policy")
     def policy_read(_c: PepCaller = Depends(role("operator", "auditor"))) -> dict:
@@ -722,11 +813,14 @@ def create_app(
 
     @app.get("/v1/ledger/export")
     def ledger_export(caller: PepCaller = Depends(role("operator", "auditor"))) -> StreamingResponse:
-        if export_min_interval_s > 0 and recent_console_record(caller.name, "export", export_min_interval_s) is not None:
+        # Recorded before the first byte goes out, so the export lists its own record; one per token
+        # per interval, checked and recorded in one step.
+        _, written = console_record_once(
+            caller.name, "export", export_min_interval_s,
+            lambda: plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")["decision_id"],
+        )
+        if not written:
             raise HTTPException(429, "one ledger export every few seconds per token; try again shortly")
-        # Recorded before the first byte goes out, so the export lists its own record.
-        rec = plane.record_console_event(actor=caller.name, roles=caller.roles, capability=LEDGER_EXPORT_CAP, verb="export")
-        note_console_record(caller.name, "export", rec["decision_id"])
         def lines():
             checked = time.monotonic()
             for i, rec in enumerate(plane.ledger.iter_all()):
@@ -876,12 +970,25 @@ def create_app(
 
     @app.get("/console", include_in_schema=False)
     def console_root_redirect() -> RedirectResponse:
-        # A trailing slash makes the page's relative asset URLs resolve under /console/.
-        return RedirectResponse("/console/", status_code=307, headers=CONSOLE_HEADERS)
+        # A trailing slash makes the page's relative asset URLs resolve under /console/; behind a
+        # front door that strips AAB_CONSOLE_BASE_PATH, the browser's URL carries that prefix.
+        return RedirectResponse(f"{console_base_path}/console/", status_code=307, headers=CONSOLE_HEADERS)
 
     @app.get("/console/", include_in_schema=False)
     def console_index() -> Response:
         return console_file("index.html")
+
+    def fill_index(page: bytes) -> bytes:
+        """index.html with this deployment's base path and credentials mode in its two meta tags.
+
+        Both values were validated at startup (URL-safe characters only), so they need no escaping.
+        A page without the placeholders (an AAB_CONSOLE_DIR of its own) is served unchanged, in
+        whatever encoding it is in: the replacement works on bytes, so it never decodes the page.
+        """
+        page = page.replace(_BASE_META.encode("ascii"),
+                            f'<meta name="bp-console-base" content="{console_base_path}">'.encode("ascii"), 1)
+        return page.replace(_CREDENTIALS_META.encode("ascii"),
+                            f'<meta name="bp-console-credentials" content="{console_credentials}">'.encode("ascii"), 1)
 
     @app.get("/console/{name}", include_in_schema=False)
     def console_file(name: str) -> Response:
@@ -889,7 +996,10 @@ def create_app(
         f = console_root / name
         if not m or not f.is_file():
             return JSONResponse({"detail": "not found"}, status_code=404, headers=CONSOLE_HEADERS)
-        return Response(f.read_bytes(), media_type=_CONSOLE_TYPES[m.group(1)], headers=CONSOLE_HEADERS)
+        body = f.read_bytes()
+        if name == "index.html":
+            body = fill_index(body)
+        return Response(body, media_type=_CONSOLE_TYPES[m.group(1)], headers=CONSOLE_HEADERS)
 
     for router in extra_routers:
         app.include_router(router)
@@ -918,4 +1028,6 @@ def app_from_env() -> FastAPI:
         console_idle_s=parse_idle_minutes(os.environ.get("AAB_CONSOLE_IDLE_MINUTES")),
         console_origins=parse_origins(os.environ.get("AAB_CONSOLE_ORIGINS")),
         tokens_path=tokens_path,
+        console_base_path=parse_base_path(os.environ.get("AAB_CONSOLE_BASE_PATH")),
+        console_credentials=parse_console_credentials(os.environ.get("AAB_CONSOLE_CREDENTIALS")),
     )

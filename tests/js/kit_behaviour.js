@@ -11,12 +11,22 @@ let timers = [];
 const listeners = {};
 const fetches = [];
 
-function makeWindow() {
-  return {
+function makeWindow(metas) {
+  const win = {
     location: { origin: "http://node.local:8440" },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
     removeEventListener(ev, fn) { listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn); },
   };
+  // metas: { name: content } for the page's <meta> tags; absent means no document at all.
+  if (metas) {
+    win.document = {
+      querySelector(sel) {
+        const m = /^meta\[name="([^"]+)"\]$/.exec(sel);
+        return m && Object.prototype.hasOwnProperty.call(metas, m[1]) ? { getAttribute: () => metas[m[1]] } : null;
+      },
+    };
+  }
+  return win;
 }
 function fire(ev) { (listeners[ev] || []).slice().forEach((fn) => fn({ type: ev })); }
 function advance(ms, runTimers = true) {
@@ -29,9 +39,9 @@ function advance(ms, runTimers = true) {
   }
   now = end;
 }
-function load() {
+function load(metas) {
   timers = []; for (const k of Object.keys(listeners)) delete listeners[k];
-  const window = makeWindow();
+  const window = makeWindow(metas);
   const FakeDate = class extends Date { static now() { return now; } };
   const ctx = {
     window, URL, URLSearchParams, TypeError, Error, Number, Math, String, Object,
@@ -127,5 +137,38 @@ function check(cond, what) { n += 1; if (!cond) { console.error("FAIL: " + what)
 
   // 9. The namespace is frozen.
   check(Object.isFrozen(K), "kit namespace frozen");
+
+  // 10. Default page (empty base, credentials "omit"), and a page with no meta tags at all.
+  for (const metas of [{ "bp-console-base": "", "bp-console-credentials": "omit" }, {}]) {
+    K = load(metas); fetches.length = 0;
+    await K.send("GET", "/v1/whoami", { token: "t" });
+    check(K.BASE === "" && K.CREDENTIALS === "omit", "default base and credentials");
+    check(fetches[0].url === "/v1/whoami" && fetches[0].opts.credentials === "omit", "default request unchanged");
+  }
+
+  // 11. Behind a front door: every request goes under the base path, with same-origin cookies,
+  //     and still with the bearer token, no redirects followed, nothing cached.
+  K = load({ "bp-console-base": "/authz", "bp-console-credentials": "same-origin" }); fetches.length = 0;
+  await K.send("GET", "/health");
+  await K.send("POST", "/v1/console/signin", { token: "tok-9", query: { a: "1" } });
+  check(K.BASE === "/authz" && K.CREDENTIALS === "same-origin", "base and credentials read from the page");
+  check(fetches[0].url === "/authz/health" && fetches[1].url === "/authz/v1/console/signin?a=1", "requests go under the base path");
+  check(fetches[1].opts.credentials === "same-origin", "same-origin credentials when the page asks");
+  check(fetches[1].opts.headers.Authorization === "Bearer tok-9", "the bearer token is still sent");
+  check(fetches[1].opts.redirect === "error" && fetches[1].opts.cache === "no-store", "no redirect, no cache behind a front door");
+  for (const bad of ["//evil.example/x", "/\\evil.example/x", "http://evil.example/", "v1/x"]) {
+    let threw = false;
+    try { await K.send("GET", bad); } catch (e) { threw = e instanceof TypeError; }
+    check(threw, "refuses non-same-origin path under a base " + JSON.stringify(bad));
+  }
+  check(fetches.length === 2, "refused paths under a base are never fetched");
+
+  // 12. A malformed base is ignored, and only "same-origin" turns cookies on (never "include").
+  for (const base of ["/", "/authz/", "authz", "/..", "/a/../b", "/a b", "//evil.example", "/a?x", "/a#x", "/.hidden"]) {
+    K = load({ "bp-console-base": base, "bp-console-credentials": "include" }); fetches.length = 0;
+    await K.send("GET", "/health");
+    check(K.BASE === "" && fetches[0].url === "/health", "malformed base ignored: " + JSON.stringify(base));
+    check(fetches[0].opts.credentials === "omit", "credentials other than same-origin mean omit");
+  }
   console.log("ok " + n);
 })();
