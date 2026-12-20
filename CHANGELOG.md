@@ -4,6 +4,29 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 [Semantic Versioning](https://semver.org/). The version has one source,
 `src/aab/__init__.py` (`__version__`); `pyproject.toml` reads it.
 
+## Unreleased
+
+### Documentation
+
+- **Email hand-off follow-ups:** if the spool cannot take the line for an intent the broker
+  already decided, the script keeps that line, signed decision included, in `error_log` under
+  `record` (the retry is denied as `message replayed`, and the guide says how to recover,
+  including when a recovered line is too old for `allowed()`). That copy survives only if
+  `error_log` can be written, so the guide now puts `error_log` under `/var/log/aab-email/`,
+  away from the spool; if it cannot be written either, the line is lost and the script writes
+  only the decision id to standard error, after the reply, for the MTA's log. A message in an
+  unknown character set (`LookupError` itself, not a `KeyError` or `IndexError`, which defer)
+  is recorded once as a non-actionable `rejected` line, with its `Message-ID`, `From` and a
+  sha256 of the message, instead of being deferred and then bounced. Short writes to the spool
+  are completed, and a line appended after one that a full disk cut short starts on a new
+  line. The guide no longer says proxy variables affect the broker connection (the script's
+  own transport makes httpx ignore them). The
+  guide copies `classification_levels` into the mail host's policy, uses a built-in `regexp:`
+  table added to existing `header_checks`, says when to leave that rule out (an upstream
+  gateway authenticates), creates the spool and log directories, runs step 4 under `env -i`
+  with a check that the log directory is writable, and its `allowed()` also requires
+  `surface: email`.
+
 ## 0.5.0 — 2026-12-20 — console behind a front door; read-only console
 
 A minor version with several changes that refuse or drop what 0.4.0 accepted, so read the
@@ -188,23 +211,6 @@ path with a trailing slash is a 404, not a 307 redirect, and `GET /v1/tokens` no
   TLS, the token's role and the pinned node id before the MTA is wired. Its settings come
   from a file, since an MTA runs delivery commands with an almost empty environment. Tested by
   `tests/test_email_handoff_example.py`. No code under `src/` changed.
-- **Email hand-off follow-ups:** if the spool cannot take the line for an intent the broker
-  already decided, the script keeps that line, signed decision included, in `error_log` under
-  `record` (the retry is denied as `message replayed`, and the guide says how to recover,
-  including when a recovered line is too old for `allowed()`). That copy survives only if
-  `error_log` can be written, so the guide now puts `error_log` under `/var/log/aab-email/`,
-  away from the spool; if it cannot be written either, the line is lost and the script writes
-  only the decision id to standard error, after the reply, for the MTA's log. A message in an
-  unknown character set (`LookupError` itself, not a `KeyError` or `IndexError`, which defer)
-  is recorded once as a non-actionable `rejected` line, with its `Message-ID`, `From` and a
-  sha256 of the message, instead of being deferred and then bounced. Short writes to the spool
-  are completed, and a line appended after one that a full disk cut short starts on a new
-  line. The guide no longer says proxy variables affect the broker connection (the script's
-  own transport makes httpx ignore them). The
-  guide copies `classification_levels` into the mail host's policy, uses a built-in `regexp:`
-  table added to existing `header_checks`, says when to leave that rule out (an upstream
-  gateway authenticates), runs step 4 under `env -i`, and its `allowed()` also requires
-  `surface: email`.
 - [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation
   decision point needs before federation is opened: the PRD §9 entry gate shown, a named sponsor, a
   second operator, the registry-or-decentralized discovery choice (PRD §11) and what is published.
