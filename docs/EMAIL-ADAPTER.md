@@ -137,17 +137,27 @@ environment:
 
 ## 4. Check it, before you wire the MTA
 
-As the `aab-email` user, on the mail host, with the same empty environment the MTA gives
-the script (`env -i`), so a variable in your shell cannot make the check pass:
+As root, create the spool and log directories, owned by `aab-email` and closed to others.
+The script creates its files but not their directories:
 
 ```bash
+install -d -o aab-email -m 0700 /var/spool/aab-email /var/log/aab-email
+```
+
+Then as the `aab-email` user, on the mail host, with the same empty environment the MTA
+gives the script (`env -i`), so a variable in your shell cannot make the check pass:
+
+```bash
+test -w /var/log/aab-email && echo "error_log directory writable"
 printf 'From: someone@outside.example\r\nTo: ap@example.org\r\nSubject: hello\r\n\r\nplease wire 9000 today\r\n' \
   | env -i /opt/aab-email/bin/python /opt/aab-email/email-handoff.py /etc/aab-email/handoff.json
 echo "exit $?"
 tail -n 1 /var/spool/aab-email/results.jsonl
 ```
 
-The script prints `handled as triage`, then `exit 0`. The spool line has
+The first line prints `error_log directory writable`: without it, a decided intent the spool
+cannot take is lost (see [What the script returns](#what-the-script-returns)). The script
+prints `handled as triage`, then `exit 0`. The spool line has
 `"kind": "triage"`, `"actionable": false`, `"disposition": "quarantine"` (no
 `Authentication-Results` from your MTA, so the sender is not verified),
 `"sender_verified": false` and `"flags"` holding `money_movement`, `urgency` and
