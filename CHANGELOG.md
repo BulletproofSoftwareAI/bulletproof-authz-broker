@@ -6,6 +6,12 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ## 0.5.0 — 2026-12-20 — console behind a front door; read-only console
 
+A minor version: two changes can refuse what 0.4.0 accepted (a console sign-in from an origin
+that names another scheme or host, which a proxy that terminates TLS or rewrites `Host` now
+needs `AAB_CONSOLE_ORIGINS` for, and `POST /v1/unfreeze` with an AgentXDR contain token that
+holds `operator`, which now needs a step-up), so read the upgrade notes below before upgrading.
+A standalone node with no base path serves the console as before.
+
 ### Added (console behind a front door)
 
 - **`AAB_CONSOLE_BASE_PATH`** (for example `/authz`): the node writes the prefix into the console
