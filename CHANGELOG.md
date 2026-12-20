@@ -151,6 +151,29 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 - `/v1/whoami` gains `idle_timeout_s`. The ledger gains one control record per console sign-in,
   sign-out and export; a tool that counts records should expect them.
 
+### Documentation
+
+- **Email adapter, standalone** ([docs/EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)): what it needs
+  beside an organization's MTA, installing the library on the mail host from a release tag checked
+  against its commit with hash-pinned dependencies, a reduced policy file holding only the `email`
+  section, every `email` policy key with its default and range, a check to run before wiring, a
+  Postfix pipe(8) transport with a `header_checks` rule that drops forged `Authentication-Results`,
+  how retries, timeouts and outages behave, how the agent verifies and de-duplicates spool lines,
+  and that escalated email intents cannot be completed. New example `examples/email-handoff.py`
+  hands one message from the MTA to `EmailAdapter.receive` and appends the result, with the broker's
+  signed decision, to a 0600 spool. It returns only 0 or 75 (EX_TEMPFAIL, so the MTA retries instead
+  of bouncing), writes one short line and nothing to standard error, logs why it deferred to an
+  `error_log`, and refuses plain HTTP to a broker that is not on the same host. Each intent line
+  also carries the request the broker decided, so the agent checks every param against the
+  decision's `request_digest`. `ca_file` trusts a private-CA TLS proxy, and `--check-broker` checks
+  TLS, the token's role and the pinned node id before the MTA is wired. Its settings come
+  from a file, since an MTA runs delivery commands with an almost empty environment. Tested by
+  `tests/test_email_handoff_example.py`. No code under `src/` changed.
+- [Decision 0001](docs/decisions/0001-adapters-and-federation.md) now lists what the federation
+  decision point needs before federation is opened: the PRD §9 entry gate shown, a named sponsor, a
+  second operator, the registry-or-decentralized discovery choice (PRD §11) and what is published.
+  Still no build.
+
 ## 0.4.0 — 2026-12-14 — instance names tied to keys; responder role; one binding per class
 
 A minor version: two changes can refuse what 0.3.1 accepted (a second key using an instance
