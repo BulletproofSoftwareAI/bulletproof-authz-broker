@@ -39,14 +39,15 @@ All four phases are implemented in this repository:
 | Phase | What | Where |
 | --- | --- | --- |
 | 0 | Control plane: decide, four-axis grant + spend, delegation intersection, credential broker, signed ledger, identity (SPIFFE / did:key / agent cards), observe → propose → enforce, flight recorder (feed, replay, freeze), escalations, CLI | `src/aab/` |
-| 0 | A2A adapter: a patch to `bulletproof-a2a-gateway` plus the PEP library | [`integrations/a2a-gateway`](integrations/a2a-gateway/README.md), `src/aab/pep/` |
+| 0 | A2A adapter: part of `bulletproof-a2a-gateway` since 1.2.17 (on when `AAB_URL` is set), plus the PEP library | [`integrations/a2a-gateway`](integrations/a2a-gateway/README.md), `src/aab/pep/` |
 | 1 | Web adapter: authorized, SSRF-checked ingest through `bulletproof-markdown-for-agents`; content-derived actions decided on policy alone | `src/aab/pep/web.py` |
 | 2 | Email adapter: sender authentication, signed typed intents with store-and-forward anti-replay, legacy triage, governed outbound | `src/aab/mail.py`, `src/aab/pep/email.py` |
 | 3 | Federation: published cards, portable decisions, local enforcement under peer ceilings, discovery with quarantine, reputation, cross-node evidence | `src/aab/federation.py`, `src/aab/peers.py` |
 
 What a deployment gets is narrower than what is built. `install.sh` deploys the control
-plane; the suite deploys it with the A2A gateway. The web adapter is wired into the installer later,
-under its own plan, once a named agent runtime will read the web through it. The email
+plane; the suite deploys it with the A2A gateway. The web adapter is not part of `install.sh`: its
+consumer is `bulletproof-a2a-gateway` 1.4.0 and later (`POST /api/v1/web/read`), and suite v1.0.7 is
+the first to run that route with the converter. The email
 adapter runs beside an organization's mail server (MTA), which the suite does not ship,
 so it is documented for standalone use only ([EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)). Federation is inert while no peers are pinned and
 nothing is published (the default), and opening it is a separate decision. See
@@ -63,8 +64,8 @@ sh install.sh
 ```
 
 It tries to pull this version's release image,
-`ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:<version>`. Until that image is
-published, or when it can't be pulled, it builds the image from the checkout instead;
+`ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:<version>`. When it can't be
+pulled, it builds the image from the checkout instead;
 `--build` always builds. A pulled release image runs only after `cosign verify` shows this
 repository's release workflow signed its digest, and the broker then runs that exact digest;
 without [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) the install
@@ -89,6 +90,9 @@ first agent class, as `install.sh` prints at the end, and see
 [`docs/OPERATIONS.md`](docs/OPERATIONS.md). CI's `install-standalone` job runs
 [`scripts/install_smoke.sh`](scripts/install_smoke.sh) on a clean runner with no other tool:
 install, a `/v1/decide` call, re-run, uninstall, reinstall and purge.
+
+The broker has a web console at `http://127.0.0.1:8440/console/`; sign in with an `operator`,
+`approver` or `auditor` token ([Console](docs/OPERATIONS.md#console)).
 
 ## Quick start (from source, without Docker)
 
