@@ -171,7 +171,8 @@ actions); both are journaled and the outage is reported on recovery.
 
 ### A2A (Phase 0)
 
-The gateway patch in [`integrations/a2a-gateway`](../integrations/a2a-gateway/README.md).
+Part of `bulletproof-a2a-gateway` since 1.2.17; the reviewed change is kept in
+[`integrations/a2a-gateway`](../integrations/a2a-gateway/README.md).
 
 ### Web (Phase 1)
 
