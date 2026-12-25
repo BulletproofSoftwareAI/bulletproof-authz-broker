@@ -320,7 +320,7 @@ exactly. Every answer from the node already carries `Cache-Control: no-store` an
 
 Not part of `install.sh` ([decision 0001](decisions/0001-adapters-and-federation.md)).
 `bulletproof-a2a-gateway` 1.4.0 and later uses it for `POST /api/v1/web/read`, off until
-`AAB_WEB_CONVERTER_URL` is set there; suite v1.0.7 (in preparation) is the first to run that route with the
+`AAB_WEB_CONVERTER_URL` is set there; suite v1.0.7 is the first to run that route with the
 converter. To run the adapter yourself:
 
 Run `bulletproof-markdown-for-agents` reachable from the adapter, with its

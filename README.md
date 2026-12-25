@@ -46,7 +46,7 @@ All four phases are implemented in this repository:
 
 What a deployment gets is narrower than what is built. `install.sh` deploys the control
 plane; the suite deploys it with the A2A gateway. The web adapter is not part of `install.sh`: its
-consumer is `bulletproof-a2a-gateway` 1.4.0 and later (`POST /api/v1/web/read`), and suite v1.0.7 (in preparation) is
+consumer is `bulletproof-a2a-gateway` 1.4.0 and later (`POST /api/v1/web/read`), and suite v1.0.7 is
 the first to run that route with the converter. The email
 adapter runs beside an organization's mail server (MTA), which the suite does not ship,
 so it is documented for standalone use only ([EMAIL-ADAPTER.md](docs/EMAIL-ADAPTER.md)). Federation is inert while no peers are pinned and
