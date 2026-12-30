@@ -1,167 +1,74 @@
-# bulletproof-authz-broker: System Overview Briefing
+# Briefing Document: bulletproof-authz-broker 0.5.0
 
-## Executive Summary
+This document describes bulletproof-authz-broker 0.5.0, released 2026-12-20, public at github.com/BulletproofSoftwareAI/bulletproof-authz-broker, open for anyone to install.
 
-The **bulletproof-authz-broker** (working name: Agent Authorization Broker or AAB) is the agent authorization control plane for the Bulletproof suite. While identity providers verify an agent's identity, this component provides the authorization layer that decides and enforces what an authenticated agent may do, on whose behalf, and within what bounds, producing a signed, non-repudiable record of every decision. 
+## What it is
 
-Architecturally, the system consists of a single central control plane (Policy Decision Point or PDP) fronted by three specialized adapters—Agent-to-Agent (A2A), Web, and Email—and includes capabilities for multi-node federation. Designed for local execution by default with strict security bounds, it features observe-propose-enforce policy workflows, zero credential exposure to agents, and containerized deployment options using Docker or local Python virtual environments.
+The broker decides, and helps enforce, what an authenticated AI agent may do. An enforcement point (a gateway, a web proxy, a mail filter) asks it before an agent acts. The answer is allow, deny or escalate, it is signed, and it is written to a ledger that can be checked later.
 
----
+Four principles:
 
-## Detailed Analysis of Key Themes
+- Deny by default. What no grant allows is refused.
+- The agent never holds the secret. A credential goes to the enforcement point only.
+- Observe before enforce. A new agent class starts in observe mode, where the broker records what it would have refused.
+- Enforce at the boundary, not inside the agent.
 
-### System Purpose and Architecture
+## How a decision is made
 
-The broker addresses the gap between proving an agent's identity and governing its actual behavior in production environments. 
+1. **Authenticate.** The agent's identity is verified: SPIFFE, a `did:key` or a signed agent card.
+2. **Bind.** That identity must belong to the agent class in the policy. An instance name belongs to the identity that first used it. A frozen class or instance stops here.
+3. **Intent (email only).** A signed intent must match the request exactly and works once.
+4. **Chain.** If the agent acts for another agent, every delegation link must be a recorded, fresh allow.
+5. **Authorize.** The agent's own grant and the grant of every agent above it are checked on capability, data classification, reach and time, and on spend. One failure denies. Authority is never larger than the smallest grant in the chain.
+6. **Approvals.** Some requests need a person. An approval is valid for that exact request, once.
+7. **Mode.** In observe mode a refusal by policy becomes an allow, and the record says what would have happened. A failed identity, binding, intent or chain check, or a freeze, denies in every mode.
+8. **Record and respond.** The decision goes into the ledger, and the signed answer goes back.
+
+## Parts
+
+- **Credential broker.** An allow can carry a one-time credential reference. The enforcement point redeems it, the broker fetches a short-lived secret from Vault, and the ledger keeps only the reference.
+- **Signed ledger.** Each record carries the hash of the one before it and an Ed25519 signature by the node. `aab verify-ledger` checks every signature and the chain.
+- **Observe, propose, enforce.** `aab propose <class>` builds the smallest grant that would have allowed what was observed. A person reviews it, and applying it turns on enforcement.
+- **Freeze and replay.** An operator, or AgentXDR with a responder token, can freeze a class or one instance. Recorded decisions can be replayed.
+- **Console.** Under `http://127.0.0.1:8440/console/`, with a token. It shows what that token's roles allow.
+
+## Adapters
+
+| Surface | State |
+|---|---|
+| A2A | Part of the suite, with bulletproof-a2a-gateway |
+| Web | Built; the installer does not set it up yet |
+| Email | Built; runs on its own beside a mail server, not in the suite |
+| Federation between nodes | Built; does nothing until it is configured |
+
+## Roles
+
+`pep` for enforcement points, `attest_x509` for an enforcement point that checks client certificates itself, `operator`, `approver`, `auditor` (read only) and `responder` (freezes, and lifts only its own freezes). Tokens can expire and can be revoked at once. Only their hashes are stored.
+
+A person's destructive change needs a step-up: their own token again and a typed reason. That covers unfreeze, releasing an instance name, revoking a token and applying a proposed grant from the console. Freezing never needs one.
+
+## What is new since 0.3
+
+- **0.5.0:** the console can run behind a front door under its own path; an `auditor` token gives a console that can change nothing; stricter checks on writes that come from another site; every answer is marked as not to be cached.
+- **0.4.0:** instance names are tied to the identity that first used them; the `responder` role; one identity binding belongs to one class only.
+
+Both versions refuse some things the version before accepted. Read the upgrade notes in the changelog first. Behind a proxy that ends TLS or rewrites the host name, set `AAB_CONSOLE_ORIGINS`.
+
+## Install
 
 ```
-                                +-------------------+
-                                |   Web Adapter     |
-                                |  (Phase 1 PEP)    |
-                                +---------+---------+
-                                          |
-+-------------------+           +---------v---------+           +-------------------+
-|    A2A Adapter    | --------> |   Control Plane   | <-------- |   Email Adapter   |
-|   (Phase 0 PEP)   |           |    (Phase 0 PDP)  |           |  (Phase 2 PEP)    |
-+-------------------+           +---------+---------+           +-------------------+
-                                          |
-                                +---------v---------+
-                                |    Federation     |
-                                |  (Phase 3 Node)   |
-                                +-------------------+
-```
-
-The system architecture decouples enforcement points from decision logic while keeping dependencies distinct:
-* **Control Plane (PDP):** Handles authorization decisions, four-axis grant and spend limits, delegation intersection, credential brokering, identity management, and the signed ledger.
-* **Adapter Integration:** The `bulletproof-a2a-gateway` decision logic is extracted directly into the PDP. For web ingestion, `bulletproof-markdown-for-agents` remains a standalone dependency used by the web adapter to defang fetched content.
-
-### System Implementation Status and Phases
-
-The codebase implements four phases across distinct locations in the repository:
-
-| Phase | Functional Scope | Source Location |
-| :--- | :--- | :--- |
-| **0** | **Control Plane:** Decision engine, four-axis grant + spend, delegation intersection, credential broker, signed ledger, identity (SPIFFE / did:key / agent cards), observe $\rightarrow$ propose $\rightarrow$ enforce, flight recorder (feed, replay, freeze), escalations, CLI. | `src/aab/` |
-| **0** | **A2A Adapter:** Patch to `bulletproof-a2a-gateway` and the Policy Enforcement Point (PEP) library. | `integrations/a2a-gateway`, `src/aab/pep/` |
-| **1** | **Web Adapter:** Authorized, SSRF-checked ingest through `bulletproof-markdown-for-agents`; content-derived actions decided on policy alone. | `src/aab/pep/web.py` |
-| **2** | **Email Adapter:** Sender authentication, signed typed intents with store-and-forward anti-replay, legacy triage, governed outbound mail. | `src/aab/mail.py`, `src/aab/pep/email.py` |
-| **3** | **Federation:** Published cards, portable decisions, local enforcement under peer ceilings, discovery with quarantine, reputation, cross-node evidence. | `src/aab/federation.py`, `src/aab/peers.py` |
-
-### Core Operational Principles
-
-The system operates according to eight core architectural principles:
-1. **Identity is the gate, not telemetry:** Identity forms the core boundary for access decisions.
-2. **Enforce at the boundary, never in the agent's reasoning:** Security governance is isolated outside the agent logic.
-3. **Deny by default:** Access is prohibited unless explicitly permitted by policy.
-4. **The agent never holds the secret:** Credentials are brokered dynamically on allow decisions.
-5. **Observe before enforce:** Policies are proposed based on observed real-world activity.
-6. **Fast or bypassed:** Latency and developer experience are critical operational requirements.
-7. **One gate, three faces:** A2A, web, and email interfaces funnel into the identical decision engine and evidence trail.
-8. **Local by default, federated by choice:** Multi-node operations require explicit activation.
-
----
-
-## Installation, Configuration, and Lifecycle Operations
-
-### Containerized Deployment (`install.sh`)
-
-Standard installation relies on Docker (with its compose plugin) and `curl`. Executing `sh install.sh` performs the following automated steps:
-
-```bash
-git clone https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker.git
+git clone https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker
 cd bulletproof-authz-broker
 sh install.sh
 ```
 
-1. **Image Acquisition & Verification:** Attempts to pull the release image `ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:<version>`. Pulled release images run only after `cosign verify` confirms signature by the repository's release workflow.
-   * If `cosign` is missing, installation halts.
-   * Passing `--build` bypasses `cosign` and builds directly from checkout.
-   * Setting `AAB_SKIP_VERIFY=1` runs pulled images unchecked.
-2. **Node Initialization:** Starts the broker on `http://127.0.0.1:8440` and polls `/health`. On first launch, the container generates:
-   * An Ed25519 node key.
-   * A starter policy placing every agent class in observe mode.
-   * Tokens for `pep`, `operator`, and `approver` roles (shown once on stdout, or written to a `0600` permissions file via `--tokens-out FILE`). Only token hashes are stored.
-3. **Runtime Container Security:** `compose.yaml` deploys a single non-root container with a read-only root filesystem, zero capabilities, bound strictly to loopback (`127.0.0.1`), attached to named volume `authz-broker_aab-data`.
+The installer pulls the release image and runs it only after `cosign verify` succeeds, so cosign is needed; `--build` builds the image on your computer instead. The node listens on `127.0.0.1:8440`. It is one container that does not run as root, with a read-only file system and one volume. The starter policy has every agent in observe mode. The first tokens are shown once.
 
-### Lifecycle Management Commands
+`--uninstall` removes the container and keeps the data. `--purge` deletes the data too.
 
-| Command | Operational Behavior | Data & Configuration Effect |
-| :--- | :--- | :--- |
-| `sh install.sh` | Standard installation / Re-run | Preserves node key, tokens, and ledger; upgrades image in place. |
-| `sh install.sh --uninstall` | Removal | Deletes container and network; preserves data volume `authz-broker_aab-data`. |
-| `sh install.sh --uninstall --purge` | Complete Purge | Deletes container, network, data volume, image, and install files. |
+## Known limits
 
-### Environment Variables
-
-Environment settings are written to `$AAB_HOME/.env` (defaulting `AAB_HOME` to `~/authz-broker`):
-* `AAB_HOME`: Storage directory (default: `~/authz-broker`).
-* `AAB_PORT`: Service port (default: `8440`).
-* `AAB_BIND`: Network binding (default: `127.0.0.1`).
-* `AAB_PROJECT`: Fixed project identifier. Re-runs naming a different project for the same `AAB_HOME` are refused.
-* `AAB_IMAGE`: Target container image reference.
-* `AAB_SKIP_VERIFY`: Disables image signature verification when set to `1`.
-
-### Source Quick Start (Non-Docker)
-
-For environments without Docker, setup and node initialization occur via Python 3.12:
-
-```bash
-python3.12 -m venv .venv
-.venv/bin/pip install --require-hashes -r requirements-dev.txt
-.venv/bin/pip install --no-deps -e .
-.venv/bin/aab init node
-```
-
-### Validation and Testing
-
-* **Unit/Integration Tests:** Executed via `.venv/bin/python -m pytest -q`.
-* **Gateway End-to-End Test:** Triggered when environment variable `AAB_GATEWAY_CHECKOUT` points to a local checkout of `bulletproof-a2a-gateway`.
-* **CI Smoke Test:** CI executes `scripts/install_smoke.sh` (job `install-standalone`) on a clean runner to verify installation, a `/v1/decide` call, re-run upgrade, uninstallation, re-installation, and purging.
-
----
-
-## Deployment Scope and Limits
-
-What is available in the codebase differs from what is deployed automatically:
-
-* **Deployed by Default:** `install.sh` deploys the control plane. The broader suite deploys the control plane alongside the A2A gateway.
-* **Web Adapter Scope:** Present in `src/aab/pep/web.py`, but wired into the installer at a later stage under a separate plan once a named agent runtime reads the web through it.
-* **Email Adapter Scope:** Located in `src/aab/mail.py` and `src/aab/pep/email.py`. Designed to run beside an organization's Mail Transfer Agent (MTA). Because the suite does not ship an MTA, the email adapter is documented exclusively for standalone use.
-* **Federation Scope:** Located in `src/aab/federation.py` and `src/aab/peers.py`. Built but inert by default while no peer nodes are pinned and no cards are published. Opening federation requires an explicit decision (governed by decision 0001).
-
----
-
-## Important Quotes with Context
-
-* **On Functional Scope:**
-  > "decides and enforces what an authenticated agent may do, on whose behalf, within what bounds, with a signed, non-repudiable record of every decision."
-  
-  *Context:* Located in the top section of the README, establishing that AAB goes beyond authentication to handle multi-axis runtime enforcement and auditing.
-
-* **On Identity vs. Authorization Boundaries:**
-  > "Identity providers prove who an agent is. This component is the missing layer that enforces what it may do under policy — the thing that lets a team safely put autonomous agents into production."
-  
-  *Context:* Located under the main header, highlighting the separation of concerns between external identity providers and internal policy enforcement.
-
-* **On Credential Security:**
-  > "The agent never holds the secret — credentials are brokered on allow."
-  
-  *Context:* Expressed as Core Principle 4, defining how secret credentials are managed during successful authorization decisions.
-
-* **On Federation Default Behavior:**
-  > "Local by default, federated by choice."
-  
-  *Context:* Expressed as Core Principle 8, reflecting why Phase 3 federation mechanisms remain disabled/inert out of the box.
-
----
-
-## Actionable Insights
-
-1. **Secure Token Output on First Install:** Because API tokens (`pep`, `operator`, `approver`) are displayed only once upon initial setup and stored strictly as hashes, automated deployments should pass `--tokens-out FILE` to write tokens directly to a restricted `0600` file.
-2. **Maintain Verification Requirements:** In production pipelines using container builds, ensure `cosign` is installed prior to running `install.sh` so that release image digests are verified against the repository's release workflow signature.
-3. **Safe In-Place Upgrades:** To update an active node without losing existing keys, policy configs, or ledger data, re-run `sh install.sh`. Avoid using `--purge` unless a complete node teardown is intended.
-4. **Standalone Integration Requirements:**
-   * Refer to `docs/OPERATIONS.md` immediately following initial agent class enrollment.
-   * Refer to `docs/ARCHITECTURE.md` for low-level system design.
-   * Refer to `examples/policy.yaml` when constructing policies across all operational sections.
-   * Refer to `docs/PRD.md` for full product specifications, user journeys, acceptance criteria, non-functional requirements, and technical contracts.
+- The broker stops only what passes an enforcement point. An action that goes round every enforcement point is not seen.
+- In observe mode, which is how every class starts, policy refusals are recorded and not enforced.
+- An instance name is chosen by the agent, and the first identity to use it owns it. Use names that cannot be guessed. An operator can release a name.
+- The web and email adapters are not part of a suite installation.
