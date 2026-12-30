@@ -62,7 +62,7 @@ cd bulletproof-authz-broker
 sh install.sh
 ```
 
-The installer pulls the release image and runs it only after `cosign verify` succeeds, so cosign is needed; `--build` builds the image on your computer instead. The node listens on `127.0.0.1:8440`. It is one container that does not run as root, with a read-only file system and one volume. The starter policy has every agent in observe mode. The first tokens are shown once.
+By default the installer pulls the release image and runs it only after `cosign verify` succeeds, so cosign is needed. `AAB_SKIP_VERIFY=1` turns the check off, and an image you name yourself with `AAB_IMAGE` is not checked. `--build` builds the image on your computer instead; the installer also does that when it cannot pull the image and has no copy of it. The node listens on `127.0.0.1:8440`. It is one container that does not run as root, with a read-only file system and one volume. The starter policy has every agent in observe mode. The first tokens are shown once.
 
 `--uninstall` removes the container and keeps the data. `--purge` deletes the data too.
 
@@ -71,4 +71,4 @@ The installer pulls the release image and runs it only after `cosign verify` suc
 - The broker stops only what passes an enforcement point. An action that goes round every enforcement point is not seen.
 - In observe mode, which is how every class starts, policy refusals are recorded and not enforced.
 - An instance name is chosen by the agent, and the first identity to use it owns it. Use names that cannot be guessed. An operator can release a name.
-- The web and email adapters are not part of a suite installation.
+- The suite uses the web adapter through bulletproof-a2a-gateway; `install.sh` of this repository does not set it up. The email adapter is not part of a suite installation.
