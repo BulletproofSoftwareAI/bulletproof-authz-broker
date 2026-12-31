@@ -8,6 +8,7 @@ All notable changes to `bulletproof-authz-broker` are recorded here. The project
 
 ### Documentation
 
+- **New overview picture, briefing and slide deck.** They describe 0.5.0. The video is an older one.
 - **Email hand-off follow-ups:** if the spool cannot take the line for an intent the broker
   already decided, the script keeps that line, signed decision included, in `error_log` under
   `record` (the retry is denied as `message replayed`, and the guide says how to recover,

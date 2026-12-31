@@ -5,7 +5,8 @@ The agent authorization control plane for the Bulletproof suite — it decides a
 ![bulletproof-authz-broker — overview](docs/media/infographic.png)
 
 > 📺 **Media:** a generated slide deck, explainer video, and briefing document live in
-> [`media/`](media/).
+> [`media/`](media/). The picture above, the deck and the briefing describe 0.5.0; the video is
+> an older one.
 
 Identity providers prove *who* an agent is. This component is the missing layer that enforces *what it may do* under policy — the thing that lets a team safely put autonomous agents into production.
 
