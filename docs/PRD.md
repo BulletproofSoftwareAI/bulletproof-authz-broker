@@ -272,14 +272,14 @@ A drop-in hook/SDK at the tool/transport boundary, sane deny-by-default config, 
 
 ## 9. Roadmap and gates
 
-| Phase | Scope | Entry gate | Outcome |
-| --- | --- | --- | --- |
-| 0 — Control plane + A2A | Decision core, four-axis grant, delegation, broker, ledger, flight recorder, A2A adapter | Gateway and AIA spec in hand | Every A2A action governed and recorded |
-| 1 — Web | Defanged ingest, reach, content-as-data, derived-action authorization | P0 stable on real traffic | Agents read/act on the web safely |
-| 2 — Email | Sender auth, intent translation, capability-scoped inbound, legacy fronting | P0–1 proven; envelope generalized to async | Human off the security boundary |
-| 3 — Federation | Cross-node identity, portable decisions, discovery, reputation | Internal value shown; decision to open | A governable agentic internet |
+| Phase | Scope | Entry gate | Outcome | State |
+| --- | --- | --- | --- | --- |
+| 0 — Control plane + A2A | Decision core, four-axis grant, delegation, broker, ledger, flight recorder, A2A adapter | Gateway and AIA spec in hand | Every A2A action governed and recorded | Shipped |
+| 1 — Web | Defanged ingest, reach, content-as-data, derived-action authorization | P0 stable on real traffic | Agents read/act on the web safely | Shipped |
+| 2 — Email | Sender auth, intent translation, capability-scoped inbound, legacy fronting | P0–1 proven; envelope generalized to async | Human off the security boundary | Shipped, standalone only: it runs beside an organization's mail server |
+| 3 — Federation | Cross-node identity, portable decisions, discovery, reputation | Internal value shown; decision to open | A governable agentic internet | Built, off by default |
 
-Internal-first deliberately de-risks policy, escalation quality, and audit before the open-world discovery problem must be solved. Federation is a decision point, not an automatic next step.
+Internal-first deliberately de-risks policy, escalation quality, and audit before the open-world discovery problem must be solved. Federation is a decision point, not an automatic next step: it does nothing until an operator pins peers or publishes cards ([decision 0001](decisions/0001-adapters-and-federation.md)).
 
 ---
 
