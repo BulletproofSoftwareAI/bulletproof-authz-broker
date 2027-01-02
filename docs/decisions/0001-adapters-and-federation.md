@@ -49,6 +49,12 @@ federation "a decision point, not an automatic next step" (PRD §9).
    decision that also answers the PRD's open question (PRD §11): registry-mediated or
    fully decentralized discovery.
 
+> **Note, 2027-01-01.** The web adapter (point 1) has its consumer now: since
+> 1.4.0 (2026-12-21) `bulletproof-a2a-gateway` reads pages through
+> `aab.pep.web.WebAdapter` (`POST /api/v1/web/read`, used once the broker and the
+> converter are configured). It is still not part of `install.sh`. Points 2 and 3
+> are unchanged.
+
 ## The federation decision point
 
 Federation stays closed until a new decision record opens it. That record
