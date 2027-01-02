@@ -37,9 +37,9 @@ Four principles:
 | Surface | State |
 |---|---|
 | A2A | Part of the suite, with bulletproof-a2a-gateway |
-| Web | Built; the installer does not set it up yet |
-| Email | Built; runs on its own beside a mail server, not in the suite |
-| Federation between nodes | Built; does nothing until it is configured |
+| Web | Built; not part of `install.sh`, and off in bulletproof-a2a-gateway until a converter is configured |
+| Email | Built; runs on its own beside a mail server, not in the suite. Accepts signed typed intents; prose is triaged, never translated |
+| Federation between nodes | Built; shares and fetches nothing until peers are pinned or cards are published |
 
 ## Roles
 

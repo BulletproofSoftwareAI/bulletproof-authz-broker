@@ -183,13 +183,15 @@ A drop-in hook/SDK at the tool/transport boundary, sane deny-by-default config, 
 
 ### Phase 2 — Email adapter
 
+> **What is built:** the adapter runs standalone beside a mail server. It accepts typed intents a counterparty's agent signed. Prose is triaged and never translated into an intent, and an escalated intent cannot be completed by email ([EMAIL-ADAPTER.md](EMAIL-ADAPTER.md)). The text below is the design.
+
 **Goal:** take the human off the interpret-and-authorize seat for mail; govern what an inbound message may make the receiving agent do; front legacy email so adoption doesn't require a greenfield world.
 
 **Depends on:** Phases 0–1 proven; the request envelope generalized from synchronous HTTP to store-and-forward (async) semantics.
 
 **What it governs:**
 - **Inbound authentication:** every sender resolved to a verified identity where possible; unauthenticated senders treated as untrusted and quarantined/triaged.
-- **Intent translation:** prose turned into a typed, schema-validated intent; free text reserved for genuinely human messages; content defanged (Phase 1 ingest reused).
+- **Intent translation** (design; not built: only signed typed intents are accepted, and prose is triaged): prose turned into a typed, schema-validated intent; free text reserved for genuinely human messages; content defanged (Phase 1 ingest reused).
 - **Capability-scoped action:** an inbound request can only trigger what the sender's identity is authorized for, within the four-axis grant — before it acts or escalates.
 - **Fronting legacy mail:** ordinary mail received; routine auto-handled; narrow escalation to a human; verified counterparties upgrade to typed, signed, governed exchange.
 
@@ -202,7 +204,7 @@ A drop-in hook/SDK at the tool/transport boundary, sane deny-by-default config, 
 | # | Feature | Acceptance |
 | --- | --- | --- |
 | F2.1 | Sender authentication | Inbound resolved to a verified principal or flagged untrusted; spoof test blocked |
-| F2.2 | Intent translation | Prose → typed intent against a schema; defanged before model read |
+| F2.2 | Typed intents | Built: a signed typed intent is checked against a schema; prose is defanged, triaged and never becomes an action. Not built: prose → typed intent |
 | F2.3 | Capability-scoped inbound | Inbound can only trigger authorized actions; out-of-grant → deny/escalate |
 | F2.4 | Legacy fronting | Unauthenticated mail triaged and escalated narrowly; no unparsed untrusted text to a human |
 | F2.5 | Async envelope | Anti-replay and integrity hold over store-and-forward, not just HTTP |
@@ -275,11 +277,11 @@ A drop-in hook/SDK at the tool/transport boundary, sane deny-by-default config, 
 | Phase | Scope | Entry gate | Outcome | State |
 | --- | --- | --- | --- | --- |
 | 0 — Control plane + A2A | Decision core, four-axis grant, delegation, broker, ledger, flight recorder, A2A adapter | Gateway and AIA spec in hand | Every A2A action governed and recorded | Shipped |
-| 1 — Web | Defanged ingest, reach, content-as-data, derived-action authorization | P0 stable on real traffic | Agents read/act on the web safely | Shipped |
-| 2 — Email | Sender auth, intent translation, capability-scoped inbound, legacy fronting | P0–1 proven; envelope generalized to async | Human off the security boundary | Shipped, standalone only: it runs beside an organization's mail server |
+| 1 — Web | Defanged ingest, reach, content-as-data, derived-action authorization | P0 stable on real traffic | Agents read/act on the web safely | Shipped; not part of `install.sh`, and off in the A2A gateway until a converter is configured |
+| 2 — Email | Sender auth, signed typed intents, capability-scoped inbound, legacy fronting | P0–1 proven; envelope generalized to async | Human off the security boundary | Shipped, standalone only: it runs beside an organization's mail server. It accepts signed typed intents; prose is triaged and never translated, and an escalated intent cannot be completed by email |
 | 3 — Federation | Cross-node identity, portable decisions, discovery, reputation | Internal value shown; decision to open | A governable agentic internet | Built, off by default |
 
-Internal-first deliberately de-risks policy, escalation quality, and audit before the open-world discovery problem must be solved. Federation is a decision point, not an automatic next step: it does nothing until an operator pins peers or publishes cards ([decision 0001](decisions/0001-adapters-and-federation.md)).
+Internal-first deliberately de-risks policy, escalation quality, and audit before the open-world discovery problem must be solved. Federation is a decision point, not an automatic next step: it shares and fetches nothing until an operator pins peers or publishes cards ([decision 0001](decisions/0001-adapters-and-federation.md)).
 
 ---
 
@@ -414,7 +416,7 @@ The gateway is the PEP for agent-to-agent calls. It authenticates the caller, bu
 Two stages. **Ingest:** fetch within the reach allowlist → convert via `bulletproof-markdown-for-agents` → return clean markdown in a nonced data envelope, injection flagged, as *data*. **Action:** any action the agent derives from the content is submitted to `/v1/decide` (`surface: web`) like any other; instructions found inside content never authorize an action.
 
 ### B.3 Email adapter (Phase 2)
-Inbound: authenticate the sender (verified identity or untrusted), defang (reuse B.2 ingest), translate prose → typed intent, submit to `/v1/decide` (`surface: email`); unauthenticated mail quarantined/triaged. Outbound: agent-sent mail carries verifiable identity and is recorded. The envelope's anti-replay/integrity generalized to store-and-forward.
+Inbound: authenticate the sender (verified identity or untrusted), defang (reuse B.2 ingest), check the signed typed intent against its schema, submit to `/v1/decide` (`surface: email`); unauthenticated mail quarantined/triaged. Translating prose into a typed intent was part of the design and is not built: prose is triaged. Outbound: agent-sent mail carries verifiable identity and is recorded. The envelope's anti-replay/integrity generalized to store-and-forward.
 
 ### B.4 Federation layer (Phase 3)
 Cross-node identity verification via signed agent cards; a decision signed by one node is verifiable by another; each node always enforces its own policy locally and never accepts another's authority blindly; discovery via published signed cards; unknown/unsigned quarantined; cross-node interactions reconstructable from both ledgers.
